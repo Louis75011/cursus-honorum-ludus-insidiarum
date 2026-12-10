@@ -307,6 +307,7 @@
   function doneCount() { return save.done.slice(0, 5).filter(Boolean).length; }
   function unlocked() { return doneCount() === 5; }
 
+  const HUB_COUNTDOWN = 180;     // 3 s at 60 fps between the first touch of a portal and the start
   function updateHub() {
     hub.frame++;
     hub.avatars.forEach((a) => {
@@ -316,16 +317,29 @@
       C.stepPlayer(hub.world, a.p, { l: h.l, r: h.r, jp, jh: h.a || h.u });
       if (a.p.jumped) play('jump');
       if (a.p.x < 0) a.p.x = 0;
+      // Which portal is this player standing on (null if none)? A standing player is a vote for that level.
+      a.on = null;
       if (a.p.ground && !hub.enter) {
         const cx = Math.floor((a.p.x + a.p.w / 2) / T), cy = Math.floor((a.p.y + a.p.h + 1) / T);
         const c = C.HUB.grid[cy] && C.HUB.grid[cy][cx];
         if (c && 'abcdef'.includes(c)) {
           const n = C.HUB.pads[c];
-          if (n < 5 || unlocked()) { hub.enter = { n, frames: 0 }; play('portal'); }
+          if (n < 5 || unlocked()) a.on = n;
           else if (!hub.said) { hub.said = true; say('Le sixième portail s’ouvre quand les cinq autres sont faits.', 200); }
         }
       }
     });
+    if (!hub.enter) {
+      const voters = hub.avatars.filter((a) => a.on !== null);
+      if (!voters.length) hub.countdown = null;               // everybody left: nothing starts
+      else if (hub.countdown === null) { hub.countdown = 0; play('portal'); }   // first touch starts a 3 s countdown
+      if (hub.countdown !== null && ++hub.countdown >= HUB_COUNTDOWN) {
+        // Same portal for everybody who stands on one: that level. Different portals: one of them, at random.
+        const levels = voters.map((a) => a.on);
+        hub.enter = { n: levels[Math.floor(Math.random() * levels.length)], frames: 0 };
+        play('go');
+      }
+    }
     if (hub.enter) {
       hub.enter.frames++;
       if (hub.enter.frames > 28) startMatch(hub.enter.n);
@@ -407,7 +421,7 @@
   function guideSteps(where) {
     if (where === 'hub') return [
       { title: 'L’arbre des honneurs', text: 'Marchez et sautez de branche en branche. Chaque portail mène à un niveau.', at: guideAt('hub', 0, 120, W, 400) },
-      { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail pour y entrer. Le sixième s’ouvre quand les cinq autres sont faits.', at: guideAt('portail', 260, 260, 440, 110) }
+      { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail : le niveau démarre après 3 secondes. À deux, visez le même portail, sinon le hasard choisit. Le sixième s’ouvre quand les cinq autres sont faits.', at: guideAt('portail', 260, 260, 440, 110) }
     ];
     if (where === 'partie') return [
       { title: 'Choisir un objet', text: 'Chaque manche, vous prenez une carte : un pont, un ressort, une arbalète… Les cartes prises disparaissent.', at: guideAt('cartes', 120, 120, 720, 340) },
@@ -474,7 +488,7 @@
       if (ph < 0.55) { const u = ph / 0.55; x = 320 + u * 285; fy = 340 - 62 * Math.sin(Math.PI * u); air = u > 0.02 && u < 0.98; }
       else { x = 606; fy = 340; ctx.fillStyle = 'rgba(246,196,83,' + (0.25 + 0.2 * Math.sin(demoT / 5)) + ')'; R.rr(ctx, 612, 298, 32, 42, 14); ctx.fill(); }
       demoHero(x, fy, 1, 1, air);
-      label(ph >= 0.55 ? 'Posé sur le portail : on entre' : 'Sauter vers le portail', 480, 296);
+      label(ph >= 0.55 ? 'Décompte : ' + Math.max(1, 3 - Math.floor((ph - 0.55) / 0.15)) : 'Sauter vers le portail', 480, 296);
     } else if (guideDemo === 'cartes') {
       keycap(430, 412, '←', Math.floor(demoT / 40) % 3 === 0); keycap(480, 412, '→', Math.floor(demoT / 40) % 3 === 1);
       keycap(545, 412, 'A', Math.floor(demoT / 40) % 3 === 2);
@@ -561,7 +575,21 @@
     hub.avatars.forEach((a) => R.drawPlayer(ctx, a.p, a.slot.look, R.SLOT_COLORS[a.slot.i], t, { label: 'J' + (a.slot.i + 1) }));
     R.panel(ctx, 56, 8, 250, 34, { r: 8 });
     R.text(ctx, 'Niveaux faits : ' + doneCount() + ' sur 5' + (save.done[5] ? ' + le Cursus' : ''), 70, 31, { size: 15, color: '#fff7dc' });
-    R.text(ctx, 'Sautez sur un portail pour y entrer', W - 14, 528, { size: 13, align: 'right', color: '#fff7dc' });
+    R.text(ctx, hub.avatars.length > 1 ? 'Posez-vous sur un portail : à deux, le même, ou le hasard tranche' : 'Posez-vous sur un portail pour y entrer', W - 14, 528, { size: 13, align: 'right', color: '#fff7dc' });
+    if (hub.countdown !== null && hub.countdown !== undefined && !hub.enter) {
+      const left = Math.max(1, Math.ceil((HUB_COUNTDOWN - hub.countdown) / 60));
+      const picks = hub.avatars.filter((a) => a.on !== null);
+      const same = picks.every((a) => a.on === picks[0].on);
+      const msg = same ? C.LEVELS[picks[0].on].name : 'Chacun son portail : le hasard tranche';
+      R.panel(ctx, W / 2 - 230, 58, 460, 44, { r: 10 });
+      R.text(ctx, msg + ' dans ' + left, W / 2, 87, { size: 18, align: 'center', color: '#f6c453', font: R.SERIF });
+      picks.forEach((a) => {
+        R.text(ctx, String(left), a.p.x + a.p.w / 2, a.p.y - 30, { size: 26, align: 'center', color: '#fff7dc', font: R.SERIF, weight: '900' });
+      });
+    }
+    if (hub.countdown !== null && hub.countdown !== undefined && !hub.enter && hub.avatars.length > 1 && hub.avatars.some((a) => a.on === null)) {
+      R.text(ctx, 'Rejoignez un portail avant la fin du décompte', W / 2, 120, { size: 13, align: 'center', color: '#fff7dc', weight: '600' });
+    }
     if (hub.enter) { ctx.fillStyle = 'rgba(255,255,255,' + Math.min(1, hub.enter.frames / 26) + ')'; ctx.fillRect(0, 0, W, H); }
   }
 

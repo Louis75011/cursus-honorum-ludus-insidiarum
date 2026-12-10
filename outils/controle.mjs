@@ -63,6 +63,49 @@ console.log('== Bulles du guide (première visite) ==');
   await page.waitForTimeout(500);
   check(await page.evaluate(() => window.Salle.isOpen()), 'la bulle du guide s’ouvre à la première visite de l’arbre');
   await shot(page, 'guide');
+  // The scene must stay visible behind the bubble (it once stayed black while the game was held).
+  await page.waitForTimeout(500);
+  const colours = await page.evaluate(() => {
+    const c = document.querySelector('canvas'), x = c.getContext('2d');
+    const seen = new Set();
+    for (let i = 0; i < 400; i++) { const d = x.getImageData(Math.floor(Math.random() * c.width), Math.floor(Math.random() * c.height), 1, 1).data; seen.add(d[0] + ',' + d[1] + ',' + d[2]); }
+    return seen.size;
+  });
+  check(colours > 12, 'l’image reste visible derrière la bulle du guide (' + colours + ' couleurs)');
+  await ctx.close();
+}
+
+console.log('== Décompte des portails ==');
+{
+  const { ctx, page } = await open({ width: 1280, height: 720 });
+  await page.evaluate(() => { window.__cursus.setSetup({ n: 2, slots: ['clavier', 'clavier2', 'ia', 'ia'] }); window.__cursus.go('hub'); });
+  await page.waitForTimeout(300);
+  const put = (avatar, letter) => page.evaluate(([k, l]) => {
+    const g = window.Cursus.HUB.grid, T = 30;
+    for (let cy = 0; cy < g.length; cy++) for (let cx = 0; cx < g[cy].length; cx++) {
+      if (g[cy][cx] === l) { const p = window.__cursus.hub().avatars[k].p; p.x = cx * T + 6; p.y = cy * T - p.h - 0.01; p.vx = 0; p.vy = 0; return true; }
+    }
+    return false;
+  }, [avatar, letter]);
+  const state = () => page.evaluate(() => ({ screen: window.__cursus.screen, cd: window.__cursus.hub() && window.__cursus.hub().countdown, enter: window.__cursus.hub() && window.__cursus.hub().enter }));
+  const names = await page.evaluate(() => Object.keys(window.Cursus.HUB.pads));
+  check(await put(0, names[0]), 'joueur 1 posé sur un portail');
+  await page.evaluate(() => window.__cursus.fastForward(30));
+  let s = await state();
+  check(s.cd !== null && s.screen === 'hub', 'le décompte démarre au premier contact, sans lancer le niveau');
+  await page.evaluate(() => window.__cursus.fastForward(100));
+  s = await state();
+  check(s.screen === 'hub' && !s.enter, 'après environ 2 s, rien n’est encore lancé');
+  // Leaving cancels it
+  await page.evaluate(() => { const p = window.__cursus.hub().avatars[0].p; p.y -= 80; p.vy = 0; });
+  await page.evaluate(() => window.__cursus.fastForward(3));
+  s = await state();
+  check(s.cd === null, 'quitter le portail annule le décompte');
+  // Two players on two different portals: one of them is chosen after 3 s
+  await put(0, names[0]); await put(1, names[1]);
+  await page.evaluate(() => window.__cursus.fastForward(185));
+  s = await state();
+  check(s.enter !== null || s.screen === 'partie', 'à deux sur deux portails, un niveau est tiré au sort après 3 s');
   await ctx.close();
 }
 

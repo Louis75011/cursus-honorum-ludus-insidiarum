@@ -30,7 +30,7 @@ Hommage amateur, gratuit et sans lien avec les auteurs d'*Ultimate Chicken Horse
 
 ## Le parcours
 
-Un hub en forme d'arbre : on saute sur le portail du niveau voulu. Cinq niveaux (Forum Romain, Aqueduc, Castrum, Colisée, Via Appia), puis un sixième, le Cursus Honorum, qui s'ouvre quand les cinq autres sont faits : six drapeaux étagés, plus on monte, plus ils rapportent.
+Un hub en forme d'arbre : on se pose sur le portail du niveau voulu ; un décompte de 3 secondes démarre au premier contact (le quitter l'annule). À deux ou plus, on vise le même portail, sinon le hasard choisit parmi les portails visés. Cinq niveaux (Forum Romain, Aqueduc, Castrum, Colisée, Via Appia), puis un sixième, le Cursus Honorum, qui s'ouvre quand les cinq autres sont faits : six drapeaux étagés, plus on monte, plus ils rapportent.
 
 ## Commandes
 

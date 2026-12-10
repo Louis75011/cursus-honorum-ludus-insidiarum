@@ -1,9 +1,9 @@
 /*
  * Service worker de Cursus Honorum : Ludus Insidiarum.
- * Coquille locale mise en cache à l'installation, la page demandée au réseau d'abord (nouvelle version dès
- * qu'elle existe), le reste servi depuis le cache. Pour forcer une mise à jour, changer VERSION.
+ * Coquille locale mise en cache à l'installation ; page, scripts et styles demandés au réseau d'abord (nouvelle
+ * version dès qu'elle existe), le cache ne sert que hors ligne. Pour forcer une mise à jour, changer VERSION.
  */
-const VERSION = 'v1.1';
+const VERSION = 'v1.2';
 const CACHE = `cursus-honorum-${VERSION}`;
 const SHELL = [
   './',
@@ -21,7 +21,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -45,5 +45,10 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  event.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+  // Scripts, styles and images: network first (a new version shows at once), the cache only when offline.
+  event.respondWith(
+    fetch(req, { cache: 'no-cache' })
+      .then((res) => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); } return res; })
+      .catch(() => caches.match(req))
+  );
 });
