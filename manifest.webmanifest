@@ -1,0 +1,16 @@
+{
+  "name": "Cursus Honorum : Ludus Insidiarum",
+  "short_name": "Cursus Honorum",
+  "description": "Jeu de plateforme à construire et à courir, façon Ultimate Chicken Horse : pièges, ponts et drapeau, jusqu'à quatre joueurs.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0b0f1a",
+  "theme_color": "#14122a",
+  "categories": ["games"],
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

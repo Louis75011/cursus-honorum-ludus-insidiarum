@@ -1,0 +1,740 @@
+/*
+ * Cursus Honorum : Ludus Insidiarum - the application: screens, inputs, sound, save, and the pause menu bridge.
+ */
+(function () {
+  'use strict';
+  const C = window.Cursus;
+  const R = C.R;
+  const { T, COLS, ROWS, W, H, ITEMS } = C;
+  const BLANK = { l: false, r: false, u: false, d: false, a: false, b: false };
+
+  const canvas = document.getElementById('jeu');
+  const ctx = canvas.getContext('2d');
+  let scale = 1;
+
+  // ----- Save -----
+  const SAVE_KEY = 'cursus_honorum_save';
+  const DEFAULT_SAVE = () => ({
+    looks: [0, 1, 2, 3].map((i) => R.defaultLook(i)),
+    setup: { n: 3, slots: ['clavier', 'ia', 'ia', 'ia'], teams: false, target: 10, pFirst: 3, pOther: 1, pHit: 2, perTurn: 1 },
+    done: [false, false, false, false, false, false],
+    wonSix: false
+  });
+  let save = DEFAULT_SAVE();
+  function loadSave() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+      if (raw) {
+        const d = DEFAULT_SAVE();
+        save = { looks: raw.looks || d.looks, setup: Object.assign(d.setup, raw.setup || {}), done: raw.done || d.done, wonSix: !!raw.wonSix };
+        for (let i = 0; i < 4; i++) save.looks[i] = Object.assign(R.defaultLook(i), save.looks[i] || {});
+        save.setup.slots[0] = save.setup.slots[0] === 'ia' ? 'clavier' : save.setup.slots[0];
+      }
+    } catch (e) { save = DEFAULT_SAVE(); }
+  }
+  function writeSave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode */ } }
+  loadSave();
+
+  // ----- Sound (synthesised, no audio files) -----
+  let actx = null, master = null, sfxVolume = 0.8;
+  function audio() {
+    if (!actx) {
+      const A = window.AudioContext || window.webkitAudioContext;
+      if (!A) return null;
+      actx = new A(); master = actx.createGain(); master.gain.value = sfxVolume; master.connect(actx.destination);
+    }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  }
+  function tone(freq, dur, type, vol, slide, delay) {
+    const a = audio();
+    if (!a || sfxVolume <= 0) return;
+    const t0 = a.currentTime + (delay || 0);
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type || 'square'; o.frequency.setValueAtTime(freq, t0);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+    g.gain.setValueAtTime(vol || 0.12, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  const SFX = {
+    move: () => tone(520, 0.04, 'square', 0.05),
+    pick: () => { tone(620, 0.08, 'square', 0.1); tone(930, 0.12, 'square', 0.1, 0, 0.07); },
+    place: () => { tone(180, 0.12, 'triangle', 0.2, -60); tone(300, 0.06, 'square', 0.08); },
+    rotate: () => tone(700, 0.05, 'triangle', 0.1, 200),
+    deny: () => tone(150, 0.14, 'sawtooth', 0.1),
+    jump: () => tone(360, 0.14, 'square', 0.07, 320),
+    death: () => tone(320, 0.35, 'sawtooth', 0.14, -260),
+    flag: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.14, 'square', 0.1, 0, i * 0.08)); },
+    go: () => { tone(880, 0.3, 'square', 0.14); },
+    tick: () => tone(440, 0.08, 'square', 0.1),
+    blast: () => { tone(120, 0.4, 'sawtooth', 0.2, -80); tone(900, 0.2, 'square', 0.08, -700); },
+    win: () => { [523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, 0.18, 'square', 0.1, 0, i * 0.12)); },
+    portal: () => { tone(400, 0.2, 'triangle', 0.15, 500); tone(800, 0.25, 'triangle', 0.12, 400, 0.12); },
+    points: () => tone(784, 0.1, 'square', 0.08)
+  };
+  const play = (name) => { try { SFX[name] && SFX[name](); } catch (e) { /* no audio */ } };
+
+  // ----- Inputs -----
+  const down = new Set();
+  const KEYS = {
+    kb1: { l: ['KeyA'], r: ['KeyD'], u: ['KeyW'], d: ['KeyS'], a: ['Space', 'KeyF'], b: ['KeyG', 'KeyR'] },
+    kb2: { l: ['ArrowLeft'], r: ['ArrowRight'], u: ['ArrowUp'], d: ['ArrowDown'], a: ['Enter', 'NumpadEnter'], b: ['ShiftRight', 'Period', 'Slash'] }
+  };
+  KEYS.kbAll = {};
+  ['l', 'r', 'u', 'd', 'a', 'b'].forEach((k) => { KEYS.kbAll[k] = KEYS.kb1[k].concat(KEYS.kb2[k], k === 'b' ? ['ShiftLeft'] : []); });
+  const GAME_KEYS = new Set([].concat(...Object.values(KEYS.kbAll)).concat(['Space', 'Enter', 'Tab']));
+  window.addEventListener('keydown', (e) => {
+    if (window.Salle && window.Salle.isOpen()) return;
+    if (GAME_KEYS.has(e.code)) e.preventDefault();
+    down.add(e.code);
+  });
+  window.addEventListener('keyup', (e) => down.delete(e.code));
+  window.addEventListener('blur', () => down.clear());
+
+  function pads() {
+    const list = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+    return list.filter((p) => p && p.connected && p.buttons && p.buttons.length >= 4);
+  }
+  function keyHeld(map) {
+    const h = {};
+    ['l', 'r', 'u', 'd', 'a', 'b'].forEach((k) => { h[k] = map[k].some((c) => down.has(c)); });
+    return h;
+  }
+  function padHeld(pad, race) {
+    const b = (i) => !!(pad.buttons[i] && pad.buttons[i].pressed);
+    const ax = pad.axes || [0, 0];
+    return { l: b(14) || ax[0] < -0.5, r: b(15) || ax[0] > 0.5, u: !race && (b(12) || ax[1] < -0.5), d: b(13) || ax[1] > 0.5, a: b(0) || b(2), b: b(1) || b(3) };
+  }
+  function deviceHeld(dev, race, setup) {
+    if (window.Salle && window.Salle.isOpen()) return BLANK;
+    if (dev === 'clavier') {
+      const other = setup && setup.slots.slice(0, setup.n).some((d) => d === 'clavier2');
+      return keyHeld(other ? KEYS.kb1 : KEYS.kbAll);
+    }
+    if (dev === 'clavier2') return keyHeld(KEYS.kb2);
+    const m = /^manette(\d)$/.exec(dev);
+    if (m) { const p = pads()[Number(m[1]) - 1]; return p ? padHeld(p, race) : BLANK; }
+    return BLANK;
+  }
+  function anyHeld() {
+    if (window.Salle && window.Salle.isOpen()) return BLANK;
+    const out = Object.assign({}, keyHeld(KEYS.kbAll));
+    pads().forEach((p) => { const h = padHeld(p, false); Object.keys(h).forEach((k) => { out[k] = out[k] || h[k]; }); });
+    return out;
+  }
+  // Menu input with key repeat
+  const menuState = { prev: Object.assign({}, BLANK), hold: { l: 0, r: 0, u: 0, d: 0 } };
+  function menuEdges() {
+    const h = anyHeld();
+    const e = {};
+    ['a', 'b'].forEach((k) => { e[k] = h[k] && !menuState.prev[k]; });
+    ['l', 'r', 'u', 'd'].forEach((k) => {
+      if (h[k]) { menuState.hold[k]++; e[k] = menuState.hold[k] === 1 || (menuState.hold[k] > 18 && (menuState.hold[k] - 18) % 6 === 0); } else { menuState.hold[k] = 0; e[k] = false; }
+    });
+    menuState.prev = h;
+    return e;
+  }
+
+  function deviceLabel(dev) {
+    return { clavier: 'Clavier', clavier2: 'Clavier 2', manette1: 'Manette 1', manette2: 'Manette 2', manette3: 'Manette 3', ia: 'IA' }[dev] || dev;
+  }
+  const DEVICES = ['clavier', 'clavier2', 'manette1', 'manette2', 'manette3', 'ia'];
+
+  // ----- Menus drawn on the canvas -----
+  class Menu {
+    constructor(items) { this.items = items; this.index = 0; this.rects = []; this.skipDisabled(1); }
+    visible() { return this.items.filter((i) => !i.hidden || !i.hidden()); }
+    skipDisabled(step) { const v = this.visible(); let n = 0; while (v[this.index] && v[this.index].disabled && v[this.index].disabled() && n++ < v.length) this.index = (this.index + step + v.length) % v.length; }
+    update(e) {
+      const v = this.visible();
+      if (!v.length) return;
+      if (this.index >= v.length) this.index = v.length - 1;
+      if (e.u) { this.index = (this.index + v.length - 1) % v.length; this.skipDisabled(-1); play('move'); }
+      if (e.d) { this.index = (this.index + 1) % v.length; this.skipDisabled(1); play('move'); }
+      const it = v[this.index];
+      if (!it) return;
+      if (e.l && it.left) { it.left(); play('move'); }
+      if (e.r && it.right) { it.right(); play('move'); }
+      if (e.a && it.press) { it.press(); }
+    }
+    click(x, y) {
+      const v = this.visible();
+      for (let i = 0; i < this.rects.length; i++) {
+        const r = this.rects[i];
+        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h && v[i] && !(v[i].disabled && v[i].disabled())) {
+          this.index = i;
+          const it = v[i];
+          if (it.left && x < r.x + r.w * 0.3 && it.value) it.left();
+          else if (it.right && x > r.x + r.w * 0.7 && it.value) it.right();
+          else if (it.press) it.press();
+          else if (it.right) it.right();
+          return true;
+        }
+      }
+      return false;
+    }
+    draw(x, y, w, rowH, o) {
+      o = o || {};
+      const v = this.visible();
+      this.rects = [];
+      v.forEach((it, i) => {
+        const yy = y + i * (rowH + 6);
+        const on = i === this.index;
+        const off = it.disabled && it.disabled();
+        this.rects.push({ x, y: yy, w, h: rowH });
+        R.panel(ctx, x, yy, w, rowH, { fill: on ? 'rgba(70,56,110,.95)' : 'rgba(20,18,38,.82)', stroke: on ? '#f6c453' : '#4a4c72', line: on ? 3 : 2, r: 10 });
+        R.text(ctx, it.label, x + 18, yy + rowH / 2 + (o.size || 18) * 0.35, { size: o.size || 18, color: off ? '#8d8aa6' : '#fff7dc', font: R.SERIF });
+        if (it.value) {
+          const val = it.value();
+          R.text(ctx, (it.left && on ? '◄ ' : '') + val + (it.right && on ? ' ►' : ''), x + w - 18, yy + rowH / 2 + (o.size || 18) * 0.35, { size: (o.size || 18) - 1, color: '#f6c453', align: 'right' });
+        }
+      });
+    }
+  }
+
+  // ----- Screens -----
+  let screen = 'titre';
+  let menu = null;
+  let partie = null;
+  let hub = null;
+  let t = 0;
+  let toast = null;
+  let fade = 0;
+  let wardrobeSlot = 0;
+  let aiLevel = 'normal';
+  let result = null;
+
+  function say(str, frames) { toast = { str, left: frames || 150 }; }
+  function go(name) {
+    screen = name; fade = 18;
+    menu = null;
+    if (name === 'titre') buildTitle();
+    else if (name === 'config') buildConfig();
+    else if (name === 'vestiaire') buildWardrobe();
+    else if (name === 'hub') buildHub();
+    else if (name === 'resultat') buildResult();
+  }
+
+  function setupSlots() {
+    const s = save.setup;
+    return Array.from({ length: s.n }, (_, i) => ({
+      human: s.slots[i] !== 'ia', device: s.slots[i], team: 0,
+      look: s.slots[i] !== 'ia' ? save.looks[i] : R.defaultLook(i + 1)
+    }));
+  }
+  function teamsOn() { return save.setup.n === 4 && save.setup.teams; }
+  function humanSlots() { return setupSlots().map((s, i) => Object.assign({ i }, s)).filter((s) => s.human); }
+
+  // Title
+  function buildTitle() {
+    menu = new Menu([
+      { label: 'Jouer', press: () => { play('pick'); go('hub'); } },
+      { label: 'Partie : joueurs et règles', press: () => go('config') },
+      { label: 'Vestiaire', press: () => go('vestiaire') },
+      { label: 'Comment jouer', press: () => { window.Salle.guide(guideSteps('titre')); } }
+    ]);
+  }
+
+  // Match setup
+  function buildConfig() {
+    const s = save.setup;
+    const cycle = (key, list, step) => { const i = list.indexOf(s[key]); s[key] = list[(i + step + list.length) % list.length]; writeSave(); };
+    const num = (key, lo, hi, step) => () => { s[key] = Math.max(lo, Math.min(hi, s[key] + step)); writeSave(); };
+    const rows = [
+      { label: 'Nombre de joueurs', value: () => String(s.n), left: () => { s.n = Math.max(2, s.n - 1); if (s.n < 4) s.teams = false; writeSave(); }, right: () => { s.n = Math.min(4, s.n + 1); writeSave(); } }
+    ];
+    for (let i = 0; i < 4; i++) {
+      rows.push({
+        label: 'Joueur ' + (i + 1), hidden: () => i >= s.n, value: () => deviceLabel(s.slots[i]) + (s.slots[i] === 'ia' ? ' (' + ({ facile: 'facile', normal: 'normal', difficile: 'difficile' }[aiLevel]) + ')' : ''),
+        left: () => cycleDevice(i, -1), right: () => cycleDevice(i, 1)
+      });
+    }
+    rows.push({
+      label: 'Équipes', hidden: () => s.n < 4, value: () => (s.teams ? 'J1 + J3 contre J2 + J4' : 'Chacun pour soi'),
+      left: () => { s.teams = !s.teams; writeSave(); }, right: () => { s.teams = !s.teams; writeSave(); }
+    });
+    rows.push({ label: 'Points pour gagner', value: () => String(s.target), left: num('target', 3, 30, -1), right: num('target', 3, 30, 1) });
+    rows.push({ label: 'Drapeau, le premier', value: () => s.pFirst + ' pt', left: num('pFirst', 1, 6, -1), right: num('pFirst', 1, 6, 1) });
+    rows.push({ label: 'Drapeau, les suivants', value: () => s.pOther + ' pt', left: num('pOther', 0, 4, -1), right: num('pOther', 0, 4, 1) });
+    rows.push({ label: 'Adversaire touché par un piège', value: () => s.pHit + ' pt', left: num('pHit', 1, 6, -1), right: num('pHit', 1, 6, 1) });
+    rows.push({ label: 'Objets par tour', value: () => String(s.perTurn), left: () => { s.perTurn = s.perTurn === 1 ? 2 : 1; writeSave(); }, right: () => { s.perTurn = s.perTurn === 1 ? 2 : 1; writeSave(); } });
+    rows.push({ label: 'Retour', press: () => go('titre') });
+    menu = new Menu(rows);
+    function cycleDevice(i, step) {
+      let list = DEVICES.slice();
+      if (i === 0) list = list.filter((d) => d !== 'ia');
+      const cur = list.indexOf(s.slots[i]);
+      let next = list[(cur + step + list.length) % list.length];
+      // a keyboard or a pad serves one player only
+      for (let k = 0; k < list.length; k++) {
+        const taken = next !== 'ia' && s.slots.slice(0, s.n).some((d, j) => j !== i && d === next);
+        if (!taken) break;
+        next = list[(list.indexOf(next) + step + list.length) % list.length];
+      }
+      s.slots[i] = next; writeSave();
+    }
+  }
+
+  // Wardrobe
+  function buildWardrobe() {
+    const look = () => save.looks[wardrobeSlot];
+    const field = (label, key, list) => ({
+      label, value: () => list(look()[key]),
+      left: () => { look()[key] = (look()[key] + count(key) - 1) % count(key); writeSave(); },
+      right: () => { look()[key] = (look()[key] + 1) % count(key); writeSave(); }
+    });
+    const count = (key) => ({ perso: R.PERSOS.length, tunique: R.COULEURS.length, cape: R.CAPES.length, tete: R.TETES.length, acc: R.ACCS.length }[key]);
+    menu = new Menu([
+      { label: 'Pour quel joueur', value: () => 'J' + (wardrobeSlot + 1), left: () => { wardrobeSlot = (wardrobeSlot + 3) % 4; }, right: () => { wardrobeSlot = (wardrobeSlot + 1) % 4; } },
+      field('Personnage', 'perso', (v) => R.PERSOS[v].name),
+      field('Tunique', 'tunique', (v) => R.COULEURS[v].name),
+      field('Cape', 'cape', (v) => R.CAPES[v].name),
+      field('Couvre-chef', 'tete', (v) => R.TETES[v]),
+      field('Accessoire', 'acc', (v) => R.ACCS[v]),
+      { label: 'Retour', press: () => go('titre') }
+    ]);
+  }
+
+  // Hub: a tree, with a portal per level
+  function buildHub() {
+    const world = C.buildWorld(C.HUB, []);
+    const hs = humanSlots();
+    const sp = C.spawnPoints(C.HUB, Math.max(1, hs.length));
+    hub = { world, avatars: hs.map((s, k) => { const p = C.newPlayer(sp[k].x, sp[k].y); return { slot: s, p }; }), enter: null, frame: 0 };
+    window.Salle.firstGuide('hub', guideSteps('hub')).catch(() => {});
+  }
+  function doneCount() { return save.done.slice(0, 5).filter(Boolean).length; }
+  function unlocked() { return doneCount() === 5; }
+
+  function updateHub() {
+    hub.frame++;
+    hub.avatars.forEach((a) => {
+      const h = deviceHeld(a.slot.device, true, save.setup);
+      const jp = (h.a || h.u) && !a.prevJump;
+      a.prevJump = h.a || h.u;
+      C.stepPlayer(hub.world, a.p, { l: h.l, r: h.r, jp, jh: h.a || h.u });
+      if (a.p.jumped) play('jump');
+      if (a.p.x < 0) a.p.x = 0;
+      if (a.p.ground && !hub.enter) {
+        const cx = Math.floor((a.p.x + a.p.w / 2) / T), cy = Math.floor((a.p.y + a.p.h + 1) / T);
+        const c = C.HUB.grid[cy] && C.HUB.grid[cy][cx];
+        if (c && 'abcdef'.includes(c)) {
+          const n = C.HUB.pads[c];
+          if (n < 5 || unlocked()) { hub.enter = { n, frames: 0 }; play('portal'); }
+          else if (!hub.said) { hub.said = true; say('Le sixième portail s’ouvre quand les cinq autres sont faits.', 200); }
+        }
+      }
+    });
+    if (hub.enter) {
+      hub.enter.frames++;
+      if (hub.enter.frames > 28) startMatch(hub.enter.n);
+    }
+  }
+
+  // Match
+  function startMatch(levelIndex) {
+    const s = save.setup;
+    const slots = setupSlots().map((sl, i) => ({ human: sl.human, look: sl.look, team: i }));
+    partie = new C.Partie({
+      level: levelIndex, slots, target: s.target, pFirst: s.pFirst, pOther: s.pOther, pHit: s.pHit, perTurn: s.perTurn, ai: aiLevel, teams: teamsOn()
+    });
+    partie.budgetMs = 5;
+    partie.levelIndex = levelIndex;
+    screen = 'partie'; fade = 18; menu = null; result = null;
+    window.Salle.firstGuide('match', guideSteps('partie')).catch(() => {});
+    play('go');
+  }
+
+  function updateMatch() {
+    const held = setupSlots().map((s) => (s.human ? deviceHeld(s.device, partie.phase === 'course', save.setup) : BLANK));
+    partie.cfg.ai = aiLevel;
+    partie.tick(held);
+    partie.drainEvents().forEach((e) => {
+      if (e.type === 'move') play('move');
+      else if (e.type === 'pick') play('pick');
+      else if (e.type === 'place') play('place');
+      else if (e.type === 'rotate') play('rotate');
+      else if (e.type === 'deny') play('deny');
+      else if (e.type === 'jump') { if (partie.slots[e.slot].human) play('jump'); }
+      else if (e.type === 'death') { play('death'); if (partie.slots[e.slot].human) window.Salle.add('deaths'); }
+      else if (e.type === 'flag') { play('flag'); if (partie.slots[e.slot].human) window.Salle.add('flags'); }
+      else if (e.type === 'blast') play('blast');
+      else if (e.type === 'crumble') say('Les plus anciens objets s’effondrent.', 170);
+      else if (e.type === 'go') play('go');
+      else if (e.type === 'points') { play('points'); if (e.why === 'touche' && partie.slots[e.slot].human) window.Salle.add('hits'); }
+      else if (e.type === 'fin') finishMatch(e.team);
+    });
+    // countdown ticks
+    if (partie.phase === 'course' && partie.timer < 150 && partie.timer % 50 === 1 && partie.timer > 1) play('tick');
+  }
+
+  function finishMatch(team) {
+    const humanWon = partie.slots.some((s) => s.human && s.team === team);
+    const li = partie.levelIndex;
+    result = { team, humanWon, newlyDone: false, opened: false, scores: partie.teamScore.slice() };
+    window.Salle.add('matches');
+    if (humanWon) {
+      window.Salle.add('wins'); window.Salle.add('win_' + li);
+      if (!save.done[li]) {
+        save.done[li] = true; result.newlyDone = true;
+        if (li < 5 && unlocked()) result.opened = true;
+      }
+      if (li === 5) save.wonSix = true;
+      writeSave();
+      play('win');
+    } else play('death');
+    window.Salle.best('score_' + li, Math.max(...partie.teamScore));
+    setTimeout(() => { if (screen === 'partie') go('resultat'); }, 1500);
+  }
+
+  function buildResult() {
+    const again = { label: 'Rejouer ce niveau', press: () => startMatch(partie.levelIndex) };
+    const tree = { label: 'Retour à l’arbre', press: () => go('hub') };
+    const title = { label: 'Retour au titre', press: () => go('titre') };
+    menu = new Menu([again, tree, title]);
+    menu.index = 1;
+  }
+
+  // ----- Guide bubbles -----
+  function canvasRect(x, y, w, h) {
+    const r = canvas.getBoundingClientRect();
+    const k = r.width / W;
+    return { x: r.left + x * k, y: r.top + y * k, w: w * k, h: h * k };
+  }
+  function guideSteps(where) {
+    if (where === 'hub') return [
+      { title: 'L’arbre des honneurs', text: 'Marchez et sautez de branche en branche. Chaque portail mène à un niveau.', at: () => canvasRect(0, 120, W, 400) },
+      { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail pour y entrer. Le sixième s’ouvre quand les cinq autres sont faits.', at: () => canvasRect(260, 260, 440, 110) }
+    ];
+    if (where === 'partie') return [
+      { title: 'Choisir un objet', text: 'Chaque manche, vous prenez une carte : un pont, un ressort, une arbalète… Les cartes prises disparaissent.', at: () => canvasRect(120, 120, 720, 340) },
+      { title: 'Poser', text: 'Placez-le sur le niveau : flèches pour le déplacer, A pour le poser, B pour le tourner.', at: () => canvasRect(0, 0, W, H) },
+      { title: 'Courir au drapeau', text: 'Tous courent ensemble. Un mort est hors de la manche : les pièges des autres comptent.', at: () => canvasRect(0, 0, W, H) },
+      { title: 'Les points', text: 'Le drapeau rapporte des points, plus encore au premier arrivé. Toucher un adversaire avec votre piège aussi.', at: () => canvasRect(60, 6, 520, 46) }
+    ];
+    return [
+      { title: 'Cursus Honorum', text: 'On construit le niveau à tour de rôle, puis on court au drapeau. Premier à dix points.', at: () => canvasRect(180, 150, 600, 330) },
+      { title: 'Jouer', text: 'Entrez dans l’arbre des honneurs, ou réglez joueurs et règles dans « Partie ».', at: () => canvasRect(300, 280, 360, 250) }
+    ];
+  }
+
+  // ----- Drawing -----
+  function bg(level) {
+    R.drawLevel(ctx, level, partie ? partie.world : hub ? hub.world : C.buildWorld(level, []), t, { done: save.done, unlocked: unlocked() });
+  }
+
+  function drawTitle() {
+    const world = C.buildWorld(C.HUB, []);
+    R.drawLevel(ctx, C.HUB, world, t, { done: save.done, unlocked: false, noMarks: true });
+    ctx.fillStyle = 'rgba(14,12,30,.55)'; ctx.fillRect(0, 0, W, H);
+    // sample characters on the ground
+    const banner = !!window.__banner;      // set by outils/captures.mjs for the share picture
+    [0, 1, 2, 3].forEach((i) => {
+      const p = banner
+        ? { x: 215 + i * 150, y: 16 * T - 28, w: 18, h: 28, vx: 0, vy: 0, ground: true, face: i % 2 ? -1 : 1, anim: t / 6 + i }
+        : { x: 300 + i * 90, y: 16 * T - 28, w: 18, h: 28, vx: 0, vy: 0, ground: true, face: i % 2 ? -1 : 1, anim: t / 6 + i };
+      R.drawPlayer(ctx, p, save.looks[i], R.SLOT_COLORS[i], t, { scale: banner ? 2.6 : 1.4, label: banner ? null : undefined });
+    });
+    R.text(ctx, 'CURSUS HONORUM', W / 2, 98, { size: 58, align: 'center', color: '#f6c453', font: R.SERIF, weight: '900' });
+    R.text(ctx, 'Ludus Insidiarum', W / 2, 136, { size: 26, align: 'center', color: '#fff7dc', font: R.SERIF, weight: '400' });
+    if (banner) { R.text(ctx, 'Posez, piégez, courez au drapeau', W / 2, 250, { size: 28, align: 'center', color: '#fff7dc', font: R.SERIF, weight: '400' }); return; }
+    menu.draw(300, 170, 360, 46);
+    R.text(ctx, 'Difficulté des IA : ' + { facile: 'Facile', normal: 'Normal', difficile: 'Difficile' }[aiLevel] + ' (menu Pause, Échap)', W / 2, 400, { size: 13, align: 'center', color: '#e8e0c8' });
+    R.text(ctx, 'Hommage amateur à Ultimate Chicken Horse, gratuit et sans lien avec ses auteurs. Louis Rouanet, Arx Systema.', W / 2, 524, { size: 11, align: 'center', color: '#cfc8b0', weight: '500' });
+  }
+
+  function drawConfig() {
+    R.drawBackdrop(ctx, C.LEVELS[0], t);
+    ctx.fillStyle = 'rgba(14,12,30,.6)'; ctx.fillRect(0, 0, W, H);
+    R.text(ctx, 'Partie', W / 2, 46, { size: 34, align: 'center', color: '#f6c453', font: R.SERIF });
+    menu.draw(150, 56, 660, 31, { size: 15 });
+    R.text(ctx, 'Flèches pour changer, A pour valider. Les IA suivent la difficulté du menu Pause.', W / 2, 530, { size: 12, align: 'center', color: '#e8e0c8', weight: '500' });
+  }
+
+  function drawWardrobe() {
+    R.drawBackdrop(ctx, C.HUB, t);
+    ctx.fillStyle = 'rgba(14,12,30,.55)'; ctx.fillRect(0, 0, W, H);
+    R.text(ctx, 'Vestiaire', W / 2, 52, { size: 36, align: 'center', color: '#f6c453', font: R.SERIF });
+    menu.draw(60, 90, 480, 46);
+    R.panel(ctx, 590, 90, 310, 360, { fill: 'rgba(240,232,200,.14)' });
+    const p = { x: 745 - 9 * 5, y: 425 - 28 * 5, w: 18, h: 28, vx: Math.sin(t / 30) * 1.2, vy: 0, ground: true, face: 1, anim: t / 5 };
+    R.drawPlayer(ctx, p, save.looks[wardrobeSlot], R.SLOT_COLORS[wardrobeSlot], t, { scale: 5 });
+    R.text(ctx, 'Joueur ' + (wardrobeSlot + 1), 610, 116, { size: 18, color: R.SLOT_COLORS[wardrobeSlot] });
+    R.text(ctx, 'Les IA ont leur propre garde-robe.', 745, 480, { size: 12, align: 'center', color: '#e8e0c8', weight: '500' });
+  }
+
+  function drawHub() {
+    R.drawLevel(ctx, C.HUB, hub.world, t, { done: save.done, unlocked: unlocked() });
+    hub.avatars.forEach((a) => R.drawPlayer(ctx, a.p, a.slot.look, R.SLOT_COLORS[a.slot.i], t, { label: 'J' + (a.slot.i + 1) }));
+    R.panel(ctx, 56, 8, 250, 34, { r: 8 });
+    R.text(ctx, 'Niveaux faits : ' + doneCount() + ' sur 5' + (save.done[5] ? ' + le Cursus' : ''), 70, 31, { size: 15, color: '#fff7dc' });
+    R.text(ctx, 'Sautez sur un portail pour y entrer', W - 14, 528, { size: 13, align: 'right', color: '#fff7dc' });
+    if (hub.enter) { ctx.fillStyle = 'rgba(255,255,255,' + Math.min(1, hub.enter.frames / 26) + ')'; ctx.fillRect(0, 0, W, H); }
+  }
+
+  function slotName(s) { return s.human ? 'J' + (s.i + 1) : 'IA' + (s.i + 1); }
+
+  function drawScoreboard() {
+    const teams = partie.teamScore;
+    const x0 = partie.level.id === 'cursus' ? 236 : 52;     // the top flag of the Cursus sits at the left
+    let x = x0 + 4;
+    R.panel(ctx, x0, 6, 40 + teams.length * 118, 40, { r: 8, fill: 'rgba(20,18,38,.82)' });
+    teams.forEach((score, tm) => {
+      const members = partie.slots.filter((s) => s.team === tm);
+      members.forEach((s, k) => { ctx.fillStyle = R.SLOT_COLORS[s.i]; ctx.beginPath(); ctx.arc(x + 10 + k * 14, 26, 6, 0, 7); ctx.fill(); ctx.strokeStyle = R.INK; ctx.lineWidth = 1.5; ctx.stroke(); });
+      R.text(ctx, score + '/' + partie.cfg.target, x + 14 + members.length * 14, 32, { size: 16, color: '#fff7dc' });
+      x += 118;
+    });
+    R.text(ctx, partie.level.name + ' : manche ' + partie.round, W - 14, 26, { size: 14, align: 'right', color: '#fff7dc' });
+  }
+
+  function drawObjects(alpha) {
+    partie.world.objects.forEach((o) => R.drawItem(ctx, o.id, o.rot, o.cx * T, o.cy * T, T, { t, tint: R.SLOT_COLORS[o.owner % 4], stone: partie.level.stone === '#d8cba6' ? '#e9d9ae' : undefined, alpha }));
+  }
+
+  function cardLayout(n) {
+    const perRow = n <= 5 ? n : Math.ceil(n / 2);
+    const rows = n <= 5 ? 1 : 2;
+    const cw = 138, ch = 176, gap = 12;
+    const totalW = perRow * cw + (perRow - 1) * gap;
+    const x0 = (W - totalW) / 2;
+    const y0 = rows === 1 ? 170 : 136;
+    return Array.from({ length: n }, (_, i) => ({ x: x0 + (i % perRow) * (cw + gap), y: y0 + Math.floor(i / perRow) * (ch + gap), w: cw, h: ch }));
+  }
+
+  function drawCards() {
+    ctx.fillStyle = 'rgba(12,10,28,.62)'; ctx.fillRect(0, 0, W, H);
+    R.text(ctx, 'Choisissez un objet', W / 2, 70, { size: 30, align: 'center', color: '#f6c453', font: R.SERIF });
+    const left = partie.slots.filter((s) => s.picks.length < partie.cfg.perTurn).length;
+    R.text(ctx, left ? 'Il reste ' + left + ' joueur' + (left > 1 ? 's' : '') + ' à choisir' : 'Place aux constructeurs', W / 2, 90, { size: 14, align: 'center', color: '#e8e0c8', weight: '500' });
+    const lay = cardLayout(partie.cards.length);
+    partie.cards.forEach((card, i) => {
+      const r = lay[i], def = ITEMS[card.id];
+      const taken = card.takenBy >= 0;
+      ctx.save(); ctx.globalAlpha = taken ? 0.4 : 1;
+      R.panel(ctx, r.x, r.y, r.w, r.h, { fill: '#f1e7c9', stroke: R.INK, line: 3, r: 10 });
+      ctx.fillStyle = R.FAMILY_COLORS[def.family]; R.rr(ctx, r.x + 6, r.y + 6, r.w - 12, 20, 6); ctx.fill();
+      R.text(ctx, R.FAMILY_NAMES[def.family], r.x + r.w / 2, r.y + 21, { size: 12, align: 'center', color: '#fff', shadow: false });
+      ctx.fillStyle = '#ddd0a8'; R.rr(ctx, r.x + 8, r.y + 32, r.w - 16, 70, 6); ctx.fill();
+      R.drawItemIcon(ctx, card.id, r.x + r.w / 2, r.y + 67, r.w - 30, 58, t);
+      R.text(ctx, def.name, r.x + r.w / 2, r.y + 124, { size: 17, align: 'center', color: R.INK, font: R.SERIF, shadow: false });
+      R.wrapText(ctx, def.hint, r.x + 10, r.y + 143, r.w - 20, 14, { size: 11, color: '#4a3f28', shadow: false, weight: '500' });
+      ctx.restore();
+      if (taken) {
+        const s = partie.slots[card.takenBy];
+        ctx.fillStyle = R.SLOT_COLORS[s.i]; R.rr(ctx, r.x + r.w / 2 - 24, r.y + r.h / 2 - 13, 48, 26, 8); ctx.fill();
+        ctx.strokeStyle = R.INK; ctx.lineWidth = 2; ctx.stroke();
+        R.text(ctx, slotName(s), r.x + r.w / 2, r.y + r.h / 2 + 5, { size: 15, align: 'center', shadow: false });
+      }
+    });
+    partie.slots.forEach((s) => {
+      if (!s.human || s.picks.length >= partie.cfg.perTurn) return;
+      const r = lay[s.cursorIdx];
+      const off = s.i * 4;
+      ctx.strokeStyle = R.SLOT_COLORS[s.i]; ctx.lineWidth = 4;
+      R.rr(ctx, r.x - 4 - off, r.y - 4 - off, r.w + 8 + off * 2, r.h + 8 + off * 2, 14); ctx.stroke();
+      ctx.fillStyle = R.SLOT_COLORS[s.i]; R.rr(ctx, r.x - 4 - off + s.i * 30, r.y - 24 - off, 28, 18, 6); ctx.fill();
+      R.text(ctx, slotName(s), r.x - 4 - off + s.i * 30 + 14, r.y - 10 - off, { size: 11, align: 'center', shadow: false });
+    });
+    R.text(ctx, controlsHint(false), W / 2, 528, { size: 13, align: 'center', color: '#e8e0c8', weight: '500' });
+  }
+
+  function controlsHint(place) {
+    const devs = humanSlots().map((s) => s.device);
+    const parts = devs.map((d) => {
+      const name = d === 'clavier2' ? 'Flèches, Entrée, Maj droite' : d.startsWith('manette') ? 'Manette (croix, A, B)' : devs.includes('clavier2') ? 'ZQSD, Espace, G' : 'Flèches ou ZQSD, Espace, G';
+      return name;
+    });
+    return (place ? 'Déplacer, A poser, B tourner : ' : 'Choisir, A prendre : ') + parts.join('  |  ');
+  }
+
+  function drawPlace() {
+    partie.slots.forEach((s) => {
+      if (!s.cur) return;
+      const ok = C.canPlace(partie.world, s.cur);
+      const c = s.cur;
+      const col = R.SLOT_COLORS[s.i];
+      const wob = 0.65 + 0.15 * Math.sin(t / 6 + s.i);
+      const kind = ITEMS[c.id].kind;
+      R.drawItem(ctx, c.id, c.rot, c.cx * T, c.cy * T, T, { t, alpha: wob, tint: ok ? col : '#ff3b3b' });
+      if (kind === 'foudre') { ctx.strokeStyle = '#d6b8ff'; ctx.lineWidth = 2; ctx.strokeRect(c.cx * T, c.cy * T, 2 * T, 2 * T); }
+      const b = C.bbox(c.id, c.rot);
+      ctx.fillStyle = col; R.rr(ctx, c.cx * T, c.cy * T - 18, 30, 15, 5); ctx.fill();
+      R.text(ctx, slotName(s), c.cx * T + 15, c.cy * T - 6, { size: 10, align: 'center', shadow: false });
+    });
+    const left = Math.max(0, 25 - Math.floor(partie.timer / 60));
+    R.panel(ctx, W / 2 - 150, 46, 300, 30, { r: 8 });
+    R.text(ctx, 'Posez vos objets : ' + left + ' s', W / 2, 68, { size: 16, align: 'center', color: '#fff7dc' });
+    R.text(ctx, controlsHint(true), W / 2, 528, { size: 13, align: 'center', color: '#fff7dc', weight: '500' });
+  }
+
+  function drawRace() {
+    const F = partie.raceFrame;
+    if (partie.raceFrame > 0) R.drawProjectiles(ctx, partie.world, F);
+    partie.slots.forEach((s) => {
+      if (!s.p) return;
+      const state = !s.alive ? 'dead' : s.done ? 'win' : 'run';
+      if (!s.alive && s.deathBy === 'pit') return;
+      R.drawPlayer(ctx, s.p, s.look || R.defaultLook(s.i + 1), R.SLOT_COLORS[s.i], t, { state, label: slotName(s), alpha: s.alive || s.done ? 1 : 0.45 });
+    });
+    if (partie.timer <= 150) {
+      const n = 3 - Math.floor(partie.timer / 50);
+      R.text(ctx, n > 0 ? String(n) : 'Cursus !', W / 2, 270, { size: n > 0 ? 110 : 80, align: 'center', color: '#f6c453', font: R.SERIF, weight: '900' });
+    } else {
+      const left = Math.max(0, Math.ceil((45 * 60 - partie.raceFrame) / 60));
+      R.panel(ctx, W / 2 - 60, 46, 120, 26, { r: 8 });
+      let label = left + ' s';
+      if (partie.firstAt >= 0) label = Math.max(0, Math.ceil((8 * 60 - (partie.raceFrame - partie.firstAt)) / 60)) + ' s';
+      R.text(ctx, label, W / 2, 65, { size: 15, align: 'center', color: partie.firstAt >= 0 ? '#ffb4a8' : '#fff7dc' });
+    }
+  }
+
+  function drawBilan() {
+    const pw = 560, ph = 56 + partie.slots.length * 38 + 36;
+    const x = (W - pw) / 2, y = (H - ph) / 2 - 10;
+    R.panel(ctx, x, y, pw, ph, {});
+    R.text(ctx, 'Manche ' + partie.round, W / 2, y + 36, { size: 26, align: 'center', color: '#f6c453', font: R.SERIF });
+    partie.slots.forEach((s, i) => {
+      const yy = y + 56 + i * 38;
+      ctx.fillStyle = R.SLOT_COLORS[s.i]; R.rr(ctx, x + 20, yy, 42, 24, 7); ctx.fill();
+      R.text(ctx, slotName(s), x + 41, yy + 17, { size: 13, align: 'center', shadow: false });
+      const why = s.gain ? '+' + s.gain + '  ' + s.gainWhy.join(', ') : (s.deathBy ? ({ lava: 'tombé dans la lave', pit: 'tombé dans le vide', pointes: 'embroché', arbalete: 'carreau d’arbalète', baliste: 'boulet de baliste' }[s.deathBy] || 'hors course') : 'trop lent');
+      R.text(ctx, why, x + 76, yy + 17, { size: 15, color: s.gain ? '#a6f0a6' : '#d8d0c0', weight: '600' });
+      R.text(ctx, String(partie.teamScore[s.team]) + ' / ' + partie.cfg.target, x + pw - 24, yy + 17, { size: 16, align: 'right', color: '#fff7dc' });
+    });
+  }
+
+  function drawResult() {
+    R.drawBackdrop(ctx, partie.level, t);
+    ctx.fillStyle = 'rgba(14,12,30,.7)'; ctx.fillRect(0, 0, W, H);
+    const won = result && result.humanWon;
+    R.text(ctx, won ? 'Victoire !' : 'Défaite', W / 2, 96, { size: 54, align: 'center', color: won ? '#f6c453' : '#d8d0c0', font: R.SERIF, weight: '900' });
+    const members = partie.slots.filter((s) => s.team === result.team).map(slotName).join(' et ');
+    R.text(ctx, members + ' l’emporte' + (members.includes(' et ') ? 'nt' : '') + ' au ' + partie.level.name + ', ' + Math.max(...partie.teamScore) + ' points.', W / 2, 136, { size: 18, align: 'center', color: '#fff7dc', font: R.SERIF, weight: '400' });
+    if (result.newlyDone) R.text(ctx, partie.levelIndex === 5 ? 'Le Cursus Honorum est achevé !' : 'Niveau accompli : ' + partie.level.name, W / 2, 170, { size: 18, align: 'center', color: '#a6f0a6' });
+    if (result.opened) R.text(ctx, 'Les cinq niveaux sont faits : le sixième portail est ouvert, au sommet de l’arbre.', W / 2, 194, { size: 16, align: 'center', color: '#ffe08a' });
+    // winners on a podium
+    partie.slots.filter((s) => s.team === result.team).forEach((s, k, arr) => {
+      const p = { x: W / 2 - arr.length * 40 + k * 80 + 31 - 9, y: 330 - 28, w: 18, h: 28, vx: 0, vy: 0, ground: true, face: 1, anim: t / 5 };
+      R.drawPlayer(ctx, p, s.look || R.defaultLook(s.i + 1), R.SLOT_COLORS[s.i], t, { scale: 3, state: 'win', label: slotName(s) });
+    });
+    ctx.fillStyle = '#e0c88a'; ctx.fillRect(W / 2 - 200, 330, 400, 14);
+    menu.draw(300, 370, 360, 42);
+  }
+
+  function drawToast() {
+    if (!toast) return;
+    R.panel(ctx, W / 2 - 300, H - 90, 600, 40, { r: 10 });
+    R.text(ctx, toast.str, W / 2, H - 64, { size: 15, align: 'center', color: '#fff7dc' });
+  }
+
+  function draw() {
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#0b0f1a'; ctx.fillRect(0, 0, W, H);
+    if (screen === 'titre') drawTitle();
+    else if (screen === 'config') drawConfig();
+    else if (screen === 'vestiaire') drawWardrobe();
+    else if (screen === 'hub') drawHub();
+    else if (screen === 'resultat') drawResult();
+    else if (screen === 'partie' && partie) {
+      R.drawLevel(ctx, partie.level, partie.world, t, {});
+      drawObjects(1);
+      if (partie.phase === 'cartes') drawCards();
+      else if (partie.phase === 'pose') drawPlace();
+      else if (partie.phase === 'course') drawRace();
+      else if (partie.phase === 'bilan') { drawRace(); drawBilan(); }
+      else if (partie.phase === 'fin') drawRace();
+      drawScoreboard();
+    }
+    drawToast();
+    if (fade > 0) { ctx.fillStyle = 'rgba(11,15,26,' + (fade / 18) + ')'; ctx.fillRect(0, 0, W, H); }
+  }
+
+  // ----- Loop -----
+  function update() {
+    t++;
+    if (fade > 0) fade--;
+    if (toast && --toast.left <= 0) toast = null;
+    if (window.Salle.isOpen()) return;
+    if (screen === 'partie' && partie) { updateMatch(); return; }
+    if (screen === 'hub') { updateHub(); return; }
+    if (menu) {
+      const e = menuEdges();
+      if (e.b && screen !== 'resultat' && screen !== 'titre') { go(screen === 'config' || screen === 'vestiaire' ? 'titre' : 'titre'); return; }
+      menu.update(e);
+    }
+  }
+
+  let last = performance.now(), acc = 0, paused = false;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    acc += Math.min(100, now - last); last = now;
+    while (acc >= 1000 / 60) { acc -= 1000 / 60; if (!paused) update(); }
+    draw();
+  }
+
+  function fit() {
+    const w = Math.min(window.innerWidth, window.innerHeight * 16 / 9);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.width = Math.floor(w) + 'px'; canvas.style.height = Math.floor(w * 9 / 16) + 'px';
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(w * 9 / 16 * dpr);
+    scale = canvas.width / W;
+  }
+  window.addEventListener('resize', fit);
+  canvas.addEventListener('pointerdown', (e) => {
+    audio();
+    if (!menu || window.Salle.isOpen()) return;
+    const r = canvas.getBoundingClientRect();
+    menu.click((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H);
+  });
+
+  // ----- Pause menu (common to the games of the hall) -----
+  window.Salle.init({
+    id: 'cursus-honorum',
+    music: false, sfx: true,
+    onVolume: ({ sfx }) => { sfxVolume = sfx; if (master) master.gain.value = sfx; },
+    difficulty: true,
+    onDifficulty: (level) => { aiLevel = level; },
+    controls: [
+      ['Se déplacer, choisir', 'ZQSD ou flèches', 'Stick ou croix'],
+      ['Sauter, prendre, poser', 'Espace, F ou Entrée', 'A'],
+      ['Tourner l’objet', 'G, R ou Maj', 'B'],
+      ['Deux joueurs au clavier', 'J1 ZQSD + Espace, G ; J2 flèches + Entrée, Maj droite', ''],
+      ['Pause', 'Échap', 'Start']
+    ],
+    onPause: () => { paused = true; },
+    onResume: () => { paused = false; },
+    onTitle: () => { partie = null; go('titre'); },
+    canTitle: () => screen !== 'titre',
+    leaveWarning: 'La manche en cours sera perdue.',
+    saveKeys: [SAVE_KEY],
+    records: () => [
+      ['Parties jouées', window.Salle.stat('matches')],
+      ['Victoires', window.Salle.stat('wins')],
+      ['Drapeaux pris', window.Salle.stat('flags')],
+      ['Adversaires touchés par un piège', window.Salle.stat('hits')],
+      ['Niveaux faits', doneCount() + ' sur 5'],
+      ['Cursus Honorum (niveau 6)', save.wonSix ? 'achevé' : 'à faire']
+    ],
+    guide: () => guideSteps(screen === 'partie' ? 'partie' : screen === 'hub' ? 'hub' : 'titre'),
+    button: { top: '8px', left: '8px' }
+  });
+
+  fit();
+  go('titre');
+  requestAnimationFrame(frame);
+
+  // Hook for automated checks: drives the screens without going through the keyboard.
+  window.__cursus = {
+    get screen() { return screen; },
+    get partie() { return partie; },
+    get save() { return save; },
+    go, startMatch, say,
+    setAi: (l) => { aiLevel = l; },
+    setSetup: (patch) => { Object.assign(save.setup, patch); writeSave(); },
+    fastForward: (n) => { for (let i = 0; i < n; i++) update(); },
+    freeze: (b) => { paused = !!b; },
+    hub: () => hub
+  };
+})();
