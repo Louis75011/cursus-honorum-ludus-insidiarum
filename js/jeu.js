@@ -200,6 +200,7 @@
   let t = 0;
   let toast = null;
   let fade = 0;
+  let guideDemo = null, demoT = 0;      // animated demonstration shown while a guide bubble is up
   let wardrobeSlot = 0;
   let aiLevel = 'normal';
   let result = null;
@@ -401,21 +402,113 @@
     const k = r.width / W;
     return { x: r.left + x * k, y: r.top + y * k, w: w * k, h: h * k };
   }
+  // `at` also tells the canvas which small animated demonstration to draw inside the highlighted frame.
+  function guideAt(demo, x, y, w, h) { return () => { guideDemo = demo; return canvasRect(x, y, w, h); }; }
   function guideSteps(where) {
     if (where === 'hub') return [
-      { title: 'L’arbre des honneurs', text: 'Marchez et sautez de branche en branche. Chaque portail mène à un niveau.', at: () => canvasRect(0, 120, W, 400) },
-      { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail pour y entrer. Le sixième s’ouvre quand les cinq autres sont faits.', at: () => canvasRect(260, 260, 440, 110) }
+      { title: 'L’arbre des honneurs', text: 'Marchez et sautez de branche en branche. Chaque portail mène à un niveau.', at: guideAt('hub', 0, 120, W, 400) },
+      { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail pour y entrer. Le sixième s’ouvre quand les cinq autres sont faits.', at: guideAt('portail', 260, 260, 440, 110) }
     ];
     if (where === 'partie') return [
-      { title: 'Choisir un objet', text: 'Chaque manche, vous prenez une carte : un pont, un ressort, une arbalète… Les cartes prises disparaissent.', at: () => canvasRect(120, 120, 720, 340) },
-      { title: 'Poser', text: 'Placez-le sur le niveau : flèches pour le déplacer, A pour le poser, B pour le tourner.', at: () => canvasRect(0, 0, W, H) },
-      { title: 'Courir au drapeau', text: 'Tous courent ensemble. Un mort est hors de la manche : les pièges des autres comptent.', at: () => canvasRect(0, 0, W, H) },
-      { title: 'Les points', text: 'Le drapeau rapporte des points, plus encore au premier arrivé. Toucher un adversaire avec votre piège aussi.', at: () => canvasRect(60, 6, 520, 46) }
+      { title: 'Choisir un objet', text: 'Chaque manche, vous prenez une carte : un pont, un ressort, une arbalète… Les cartes prises disparaissent.', at: guideAt('cartes', 120, 120, 720, 340) },
+      { title: 'Poser', text: 'Placez-le sur le niveau : flèches pour le déplacer, A pour le poser, B pour le tourner.', at: guideAt('pose', 0, 0, W, H) },
+      { title: 'Courir au drapeau', text: 'Tous courent ensemble. Un mort est hors de la manche : les pièges des autres comptent.', at: guideAt('course', 0, 0, W, H) },
+      { title: 'Les points', text: 'Le drapeau rapporte des points, plus encore au premier arrivé. Toucher un adversaire avec votre piège aussi.', at: guideAt('points', 60, 6, 520, 200) }
     ];
     return [
-      { title: 'Cursus Honorum', text: 'On construit le niveau à tour de rôle, puis on court au drapeau. Premier à dix points.', at: () => canvasRect(180, 150, 600, 330) },
-      { title: 'Jouer', text: 'Entrez dans l’arbre des honneurs, ou réglez joueurs et règles dans « Partie ».', at: () => canvasRect(300, 280, 360, 250) }
+      { title: 'Cursus Honorum', text: 'On construit le niveau à tour de rôle, puis on court au drapeau. Premier à dix points.', at: guideAt(null, 180, 150, 600, 330) },
+      { title: 'Jouer', text: 'Entrez dans l’arbre des honneurs, ou réglez joueurs et règles dans « Partie ».', at: guideAt(null, 300, 280, 360, 250) }
     ];
+  }
+
+  // ----- Guide demonstrations (drawn on the canvas, inside the highlighted frame) -----
+  function keycap(x, y, label, pressed) {
+    const w = Math.max(26, 12 + label.length * 9), h = 26, dy = pressed ? 2 : 0;
+    ctx.fillStyle = pressed ? '#f6c453' : '#f1e7c9'; R.rr(ctx, x - w / 2, y + dy, w, h, 6); ctx.fill();
+    ctx.strokeStyle = R.INK; ctx.lineWidth = 2; ctx.stroke();
+    R.text(ctx, label, x, y + dy + 18, { size: 14, align: 'center', color: R.INK, shadow: false, weight: '700' });
+  }
+  function demoHero(x, feetY, slot, face, air, alpha, state) {
+    const p = { x: x - 9, y: feetY - 28, w: 18, h: 28, vx: air ? 0 : face * 2, vy: 0, ground: !air, face, anim: demoT / 4 };
+    R.drawPlayer(ctx, p, save.looks[slot] || R.defaultLook(slot + 1), R.SLOT_COLORS[slot], demoT, { scale: 1.5, alpha, state: state || 'run' });
+  }
+  function demoFlag(x, feetY) {
+    ctx.strokeStyle = R.INK; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x, feetY); ctx.lineTo(x, feetY - 54); ctx.stroke();
+    ctx.fillStyle = '#f6c453'; ctx.beginPath(); ctx.moveTo(x, feetY - 54); ctx.lineTo(x + 28, feetY - 46 + Math.sin(demoT / 8) * 2); ctx.lineTo(x, feetY - 36); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  function demoSpikes(x, feetY, n) {
+    ctx.fillStyle = '#c9ccd6'; ctx.strokeStyle = R.INK; ctx.lineWidth = 2;
+    for (let i = 0; i < n; i++) { ctx.beginPath(); ctx.moveTo(x + i * 14, feetY); ctx.lineTo(x + i * 14 + 7, feetY - 16); ctx.lineTo(x + i * 14 + 14, feetY); ctx.closePath(); ctx.fill(); ctx.stroke(); }
+  }
+  function demoGround(x, y, w) {
+    ctx.fillStyle = '#4a7a3a'; ctx.fillRect(x, y, w, 8); ctx.fillStyle = '#6b4a2b'; ctx.fillRect(x, y + 8, w, 10);
+    ctx.strokeStyle = R.INK; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, 18);
+  }
+  function demoBlock(x, y, w, h, alpha, tint) {
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = tint; R.rr(ctx, x, y, w, h, 4); ctx.fill();
+    ctx.strokeStyle = R.INK; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+  }
+
+  const DEMO_PANEL = { r: 12, fill: 'rgba(14,12,30,.97)' };
+  function drawGuideDemo() {
+    const ph = (demoT % 300) / 300;
+    const label = (str, x, y) => R.text(ctx, str, x, y, { size: 13, align: 'center', color: '#fff7dc', weight: '600' });
+    if (guideDemo === 'hub') {
+      R.panel(ctx, 300, 330, 360, 150, DEMO_PANEL);
+      demoGround(310, 440, 340);
+      ctx.fillStyle = '#6b4a2b'; ctx.fillRect(520, 400, 110, 40); ctx.fillStyle = '#4a7a3a'; ctx.fillRect(520, 394, 110, 8);
+      ctx.strokeStyle = '#f6c453'; ctx.lineWidth = 4; R.rr(ctx, 590, 352, 30, 42, 14); ctx.stroke();
+      let x, fy, air = false;
+      if (ph < 0.5) { x = 340 + (ph / 0.5) * 150; fy = 440; }
+      else if (ph < 0.75) { const u = (ph - 0.5) / 0.25; x = 490 + u * 70; fy = 440 - 46 * u - 40 * Math.sin(Math.PI * u); air = true; }
+      else { x = 560; fy = 394; }
+      demoHero(x, fy, 0, 1, air);
+      keycap(345, 342, '→', ph < 0.5); keycap(425, 342, 'Espace', ph >= 0.5 && ph < 0.75);
+      label('marcher, sauter', 385, 392);
+    } else if (guideDemo === 'portail') {
+      R.panel(ctx, 270, 266, 420, 98, DEMO_PANEL);
+      ctx.fillStyle = '#4a7a3a'; ctx.fillRect(290, 340, 100, 8); ctx.fillRect(570, 340, 100, 8);
+      ctx.strokeStyle = '#f6c453'; ctx.lineWidth = 4; R.rr(ctx, 612, 298, 32, 42, 14); ctx.stroke();
+      let x, fy, air = false;
+      if (ph < 0.55) { const u = ph / 0.55; x = 320 + u * 285; fy = 340 - 62 * Math.sin(Math.PI * u); air = u > 0.02 && u < 0.98; }
+      else { x = 606; fy = 340; ctx.fillStyle = 'rgba(246,196,83,' + (0.25 + 0.2 * Math.sin(demoT / 5)) + ')'; R.rr(ctx, 612, 298, 32, 42, 14); ctx.fill(); }
+      demoHero(x, fy, 1, 1, air);
+      label(ph >= 0.55 ? 'Posé sur le portail : on entre' : 'Sauter vers le portail', 480, 296);
+    } else if (guideDemo === 'cartes') {
+      keycap(430, 412, '←', Math.floor(demoT / 40) % 3 === 0); keycap(480, 412, '→', Math.floor(demoT / 40) % 3 === 1);
+      keycap(545, 412, 'A', Math.floor(demoT / 40) % 3 === 2);
+      label('choisir une carte, A pour la prendre', 480, 456);
+    } else if (guideDemo === 'pose') {
+      R.panel(ctx, 290, 150, 380, 262, DEMO_PANEL);
+      demoGround(310, 330, 340);
+      let bx = 340 + Math.min(1, ph / 0.4) * 110, by = 262, w = 64, h = 26, alpha = 0.6 + 0.15 * Math.sin(demoT / 6), tint = '#3d86e0';
+      if (ph >= 0.4) alpha = 1;
+      if (ph >= 0.7) { w = 26; h = 64; by = 224; }
+      demoBlock(bx, by, w, h, alpha, tint);
+      keycap(350, 352, '←', ph < 0.4); keycap(386, 352, '→', ph < 0.4);
+      keycap(450, 352, 'A', ph >= 0.4 && ph < 0.55); keycap(520, 352, 'B', ph >= 0.7);
+      label('déplacer', 368, 402); label('poser', 450, 402); label('tourner', 520, 402);
+      label(ph >= 0.7 ? 'Tourné d’un quart de tour' : ph >= 0.4 ? 'Posé !' : 'On le glisse où l’on veut', 480, 178);
+    } else if (guideDemo === 'course') {
+      R.panel(ctx, 290, 150, 380, 262, DEMO_PANEL);
+      demoGround(310, 340, 340);
+      demoSpikes(470, 340, 3); demoFlag(618, 340);
+      const u = Math.min(1, ph / 0.8);
+      const x1 = 350 + u * 250, jump = x1 > 440 && x1 < 520;
+      const fy1 = jump ? 340 - 52 * Math.sin(Math.PI * (x1 - 440) / 80) : 340;
+      demoHero(x1, fy1, 0, 1, jump);
+      const x2 = Math.min(490, 305 + u * 230);
+      demoHero(x2, 340, 3, 1, false, x2 >= 490 ? 0.45 : 1, x2 >= 490 ? 'dead' : 'run');
+      label(x2 >= 490 ? 'Un piège : hors de la manche' : 'Cap sur le drapeau', 480, 178);
+      if (ph > 0.85) label('Drapeau pris !', 618, 262);
+    } else if (guideDemo === 'points') {
+      R.panel(ctx, 70, 56, 500, 140, DEMO_PANEL);
+      demoFlag(110, 150);
+      R.text(ctx, 'Drapeau : 3 points au premier, 1 aux suivants', 150, 112, { size: 15, color: '#fff7dc', weight: '600' });
+      demoSpikes(96, 182, 2);
+      R.text(ctx, 'Votre piège touche un adversaire : 2 points', 150, 172, { size: 15, color: '#fff7dc', weight: '600' });
+    }
   }
 
   // ----- Drawing -----
@@ -648,6 +741,7 @@
       drawScoreboard();
     }
     drawToast();
+    if (guideDemo) { if (window.Salle.isOpen()) drawGuideDemo(); else guideDemo = null; }
     if (fade > 0) { ctx.fillStyle = 'rgba(11,15,26,' + (fade / 18) + ')'; ctx.fillRect(0, 0, W, H); }
   }
 
@@ -670,7 +764,11 @@
   function frame(now) {
     requestAnimationFrame(frame);
     acc += Math.min(100, now - last); last = now;
-    while (acc >= 1000 / 60) { acc -= 1000 / 60; if (!paused) update(); }
+    while (acc >= 1000 / 60) {
+      acc -= 1000 / 60; demoT++;
+      // The fade-in must finish even while a guide or the Pause menu holds the game, or the screen stays black.
+      if (!paused) update(); else if (fade > 0) fade--;
+    }
     draw();
   }
 
