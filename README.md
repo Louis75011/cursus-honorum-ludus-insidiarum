@@ -54,6 +54,7 @@ Du JavaScript sans dépendance, un canevas 960 x 540 en pas fixe de 60 images pa
 ```sh
 node outils/simuler.js            # contrôles des niveaux et parties simulées entre IA
 node outils/controle.mjs          # navigateur invisible et muet (Playwright)
+node outils/tactile_controle.mjs . cursus <dossier>   # téléphone vertical et horizontal, tablette, manette
 node outils/captures.mjs <dossier>
 ```
 
@@ -61,7 +62,7 @@ Pas de Tailwind ici : l'interface est dessinée dans le canevas, la page ne port
 
 ## Limites de la version 1
 
-- Pas de commandes tactiles pour jouer (menus cliquables seulement).
+- Commandes tactiles (v1.3) : croix glissante et boutons SAUT et TOURNER, en vertical comme en horizontal ; essayées en navigateur simulé seulement, pas sur un vrai téléphone.
 - Pas de jeu à distance : tout se passe sur un écran.
 - Essayé en navigateur simulé et en simulation d'IA, pas sur appareil réel ni à la manette physique.
 

@@ -827,6 +827,7 @@
       ['Sauter, prendre, poser', 'Espace, F ou Entrée', 'A'],
       ['Tourner l’objet', 'G, R ou Maj', 'B'],
       ['Deux joueurs au clavier', 'J1 ZQSD + Espace, G ; J2 flèches + Entrée, Maj droite', ''],
+      ['Sur téléphone ou tablette', 'Croix glissante à gauche, boutons SAUT et TOURNER à droite', ''],
       ['Pause', 'Échap', 'Start']
     ],
     onPause: () => { paused = true; },
@@ -846,6 +847,14 @@
     guide: () => guideSteps(screen === 'partie' ? 'partie' : screen === 'hub' ? 'hub' : 'titre'),
     button: { top: '8px', left: '8px' }
   });
+
+  // Touch screens: sliding cross and two buttons, turned into the same keys as joueur 1 au clavier
+  if (window.Tactile) {
+    window.Tactile.init({
+      keys: { l: 'KeyA', r: 'KeyD', u: 'KeyW', d: 'KeyS' },
+      buttons: [{ id: 'a', label: 'SAUT', code: 'Space' }, { id: 'b', label: 'TOURNER', code: 'KeyG' }]
+    });
+  }
 
   fit();
   go('titre');

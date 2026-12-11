@@ -3,13 +3,14 @@
  * Coquille locale mise en cache à l'installation ; page, scripts et styles demandés au réseau d'abord (nouvelle
  * version dès qu'elle existe), le cache ne sert que hors ligne. Pour forcer une mise à jour, changer VERSION.
  */
-const VERSION = 'v1.2';
+const VERSION = 'v1.3';
 const CACHE = `cursus-honorum-${VERSION}`;
 const SHELL = [
   './',
   'index.html',
   'css/style.css',
   'js/socle.js',
+  'js/tactile.js',
   'js/moteur.js',
   'js/niveaux.js',
   'js/ia.js',
