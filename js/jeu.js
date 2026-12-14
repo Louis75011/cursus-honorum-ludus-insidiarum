@@ -6,7 +6,9 @@
   const C = window.Cursus;
   const R = C.R;
   const { T, COLS, ROWS, W, H, ITEMS } = C;
-  const BLANK = { l: false, r: false, u: false, d: false, a: false, b: false };
+  const BLANK = { l: false, r: false, u: false, d: false, a: false, b: false, c: false };
+  const LEFT_SAFE = 96;       // canvas x right of the floating Pause button (wide when a pad shows its Start hint)
+  const introOn = () => !!(window.SalleIntro && window.SalleIntro.active());
 
   const canvas = document.getElementById('jeu');
   const ctx = canvas.getContext('2d');
@@ -16,7 +18,7 @@
   const SAVE_KEY = 'cursus_honorum_save';
   const DEFAULT_SAVE = () => ({
     looks: [0, 1, 2, 3].map((i) => R.defaultLook(i)),
-    setup: { n: 3, slots: ['clavier', 'ia', 'ia', 'ia'], teams: false, target: 10, pFirst: 3, pOther: 1, pHit: 2, perTurn: 1 },
+    setup: { n: 3, slots: ['clavier', 'ia', 'ia', 'ia'], teams: false, target: 10, pFirst: 3, pOther: 1, pHit: 2, perTurn: 1, wallInf: false, collide: false },
     done: [false, false, false, false, false, false],
     wonSix: false
   });
@@ -77,11 +79,12 @@
   // ----- Inputs -----
   const down = new Set();
   const KEYS = {
-    kb1: { l: ['KeyA'], r: ['KeyD'], u: ['KeyW'], d: ['KeyS'], a: ['Space', 'KeyF'], b: ['KeyG', 'KeyR'] },
-    kb2: { l: ['ArrowLeft'], r: ['ArrowRight'], u: ['ArrowUp'], d: ['ArrowDown'], a: ['Enter', 'NumpadEnter'], b: ['ShiftRight', 'Period', 'Slash'] }
+    // c: run (held). During the race b runs too, so Maj, which turns the object while placing, also runs.
+    kb1: { l: ['KeyA'], r: ['KeyD'], u: ['KeyW'], d: ['KeyS'], a: ['Space', 'KeyF'], b: ['KeyG', 'KeyR'], c: ['ShiftLeft', 'KeyE'] },
+    kb2: { l: ['ArrowLeft'], r: ['ArrowRight'], u: ['ArrowUp'], d: ['ArrowDown'], a: ['Enter', 'NumpadEnter'], b: ['ShiftRight', 'Period', 'Slash'], c: ['ControlRight', 'Numpad0'] }
   };
   KEYS.kbAll = {};
-  ['l', 'r', 'u', 'd', 'a', 'b'].forEach((k) => { KEYS.kbAll[k] = KEYS.kb1[k].concat(KEYS.kb2[k], k === 'b' ? ['ShiftLeft'] : []); });
+  ['l', 'r', 'u', 'd', 'a', 'b', 'c'].forEach((k) => { KEYS.kbAll[k] = KEYS.kb1[k].concat(KEYS.kb2[k], k === 'b' ? ['ShiftLeft'] : []); });
   const GAME_KEYS = new Set([].concat(...Object.values(KEYS.kbAll)).concat(['Space', 'Enter', 'Tab']));
   window.addEventListener('keydown', (e) => {
     if (window.Salle && window.Salle.isOpen()) return;
@@ -97,13 +100,13 @@
   }
   function keyHeld(map) {
     const h = {};
-    ['l', 'r', 'u', 'd', 'a', 'b'].forEach((k) => { h[k] = map[k].some((c) => down.has(c)); });
+    ['l', 'r', 'u', 'd', 'a', 'b', 'c'].forEach((k) => { h[k] = map[k].some((c) => down.has(c)); });
     return h;
   }
   function padHeld(pad, race) {
     const b = (i) => !!(pad.buttons[i] && pad.buttons[i].pressed);
     const ax = pad.axes || [0, 0];
-    return { l: b(14) || ax[0] < -0.5, r: b(15) || ax[0] > 0.5, u: !race && (b(12) || ax[1] < -0.5), d: b(13) || ax[1] > 0.5, a: b(0) || b(2), b: b(1) || b(3) };
+    return { l: b(14) || ax[0] < -0.5, r: b(15) || ax[0] > 0.5, u: !race && (b(12) || ax[1] < -0.5), d: b(13) || ax[1] > 0.5, a: b(0) || b(2), b: b(1) || b(3), c: b(4) || b(5) || b(6) || b(7) };
   }
   function deviceHeld(dev, race, setup) {
     if (window.Salle && window.Salle.isOpen()) return BLANK;
@@ -116,23 +119,31 @@
     if (m) { const p = pads()[Number(m[1]) - 1]; return p ? padHeld(p, race) : BLANK; }
     return BLANK;
   }
-  function anyHeld() {
-    if (window.Salle && window.Salle.isOpen()) return BLANK;
-    const out = Object.assign({}, keyHeld(KEYS.kbAll));
-    pads().forEach((p) => { const h = padHeld(p, false); Object.keys(h).forEach((k) => { out[k] = out[k] || h[k]; }); });
-    return out;
-  }
-  // Menu input with key repeat
-  const menuState = { prev: Object.assign({}, BLANK), hold: { l: 0, r: 0, u: 0, d: 0 } };
-  function menuEdges() {
-    const h = anyHeld();
-    const e = {};
-    ['a', 'b'].forEach((k) => { e[k] = h[k] && !menuState.prev[k]; });
-    ['l', 'r', 'u', 'd'].forEach((k) => {
-      if (h[k]) { menuState.hold[k]++; e[k] = menuState.hold[k] === 1 || (menuState.hold[k] > 18 && (menuState.hold[k] - 18) % 6 === 0); } else { menuState.hold[k] = 0; e[k] = false; }
+  // Menu input: the keyboard and EVERY connected pad each have their own edges and key repeat, merged with "or",
+  // so two players can browse and confirm at the same time with their own pads.
+  const sources = new Map();
+  function menuEdges(frozen) {
+    const open = window.Salle && window.Salle.isOpen();
+    const held = new Map();
+    held.set('clavier', keyHeld(KEYS.kbAll));
+    Array.from(navigator.getGamepads ? navigator.getGamepads() : []).forEach((p, i) => {
+      if (p && p.connected && p.buttons && p.buttons.length >= 4) held.set('manette' + i, padHeld(p, false));
     });
-    menuState.prev = h;
-    return e;
+    const out = {};
+    held.forEach((h, id) => {
+      const st = sources.get(id) || { prev: Object.assign({}, BLANK), hold: { l: 0, r: 0, u: 0, d: 0 } };
+      sources.set(id, st);
+      ['a', 'b'].forEach((k) => { if (h[k] && !st.prev[k] && !open && !frozen) out[k] = true; });
+      ['l', 'r', 'u', 'd'].forEach((k) => {
+        if (h[k]) {
+          st.hold[k]++;
+          if (!open && !frozen && (st.hold[k] === 1 || (st.hold[k] > 18 && (st.hold[k] - 18) % 6 === 0))) out[k] = true;
+        } else st.hold[k] = 0;
+      });
+      st.prev = h;     // while frozen (intro, Pause) the state still follows, so a button held on return makes no edge
+    });
+    sources.forEach((st, id) => { if (!held.has(id)) sources.delete(id); });
+    return out;
   }
 
   function deviceLabel(dev) {
@@ -183,7 +194,7 @@
         const off = it.disabled && it.disabled();
         this.rects.push({ x, y: yy, w, h: rowH });
         R.panel(ctx, x, yy, w, rowH, { fill: on ? 'rgba(70,56,110,.95)' : 'rgba(20,18,38,.82)', stroke: on ? '#f6c453' : '#4a4c72', line: on ? 3 : 2, r: 10 });
-        R.text(ctx, it.label, x + 18, yy + rowH / 2 + (o.size || 18) * 0.35, { size: o.size || 18, color: off ? '#8d8aa6' : '#fff7dc', font: R.SERIF });
+        R.text(ctx, typeof it.label === 'function' ? it.label() : it.label, x + 18, yy + rowH / 2 + (o.size || 18) * 0.35, { size: o.size || 18, color: off ? '#8d8aa6' : '#fff7dc', font: R.SERIF });
         if (it.value) {
           const val = it.value();
           R.text(ctx, (it.left && on ? '◄ ' : '') + val + (it.right && on ? ' ►' : ''), x + w - 18, yy + rowH / 2 + (o.size || 18) * 0.35, { size: (o.size || 18) - 1, color: '#f6c453', align: 'right' });
@@ -259,6 +270,9 @@
     rows.push({ label: 'Drapeau, les suivants', value: () => s.pOther + ' pt', left: num('pOther', 0, 4, -1), right: num('pOther', 0, 4, 1) });
     rows.push({ label: 'Adversaire touché par un piège', value: () => s.pHit + ' pt', left: num('pHit', 1, 6, -1), right: num('pHit', 1, 6, 1) });
     rows.push({ label: 'Objets par tour', value: () => String(s.perTurn), left: () => { s.perTurn = s.perTurn === 1 ? 2 : 1; writeSave(); }, right: () => { s.perTurn = s.perTurn === 1 ? 2 : 1; writeSave(); } });
+    const flip = (key) => () => { s[key] = !s[key]; writeSave(); };
+    rows.push({ label: 'Rebonds au mur', value: () => (s.wallInf ? 'à l’infini' : 'une fois'), left: flip('wallInf'), right: flip('wallInf') });
+    rows.push({ label: 'Collision entre personnages', value: () => (s.collide ? 'oui' : 'non'), left: flip('collide'), right: flip('collide') });
     rows.push({ label: 'Retour', press: () => go('titre') });
     menu = new Menu(rows);
     function cycleDevice(i, step) {
@@ -276,22 +290,46 @@
     }
   }
 
-  // Wardrobe
+  // Wardrobe: each human player validates the choice, and can take it back until everybody has validated
+  let wardrobeReady = [false, false, false, false];
+  let wardrobeOrder = [];            // validation order, to take back the latest one
+  let wardrobeGo = 0;                // frames since everybody is ready
+  let wardrobeChips = [];
+  const wardrobeBPrev = {};
+  const isHumanSlot = (i) => setupSlots()[i] && setupSlots()[i].human;
+  function setReady(i, on, quiet) {
+    if (!isHumanSlot(i)) { if (!quiet) say('J' + (i + 1) + ' est une IA : rien à valider.', 120); return; }
+    if (wardrobeReady[i] === on) return;
+    wardrobeReady[i] = on;
+    wardrobeOrder = wardrobeOrder.filter((k) => k !== i);
+    if (on) wardrobeOrder.push(i);
+    wardrobeGo = 0;
+    play(on ? 'pick' : 'deny');
+  }
+  function allReady() { const hs = humanSlots(); return hs.length > 0 && hs.every((h) => wardrobeReady[h.i]); }
   function buildWardrobe() {
+    wardrobeReady = [false, false, false, false]; wardrobeOrder = []; wardrobeGo = 0;
+    const locked = () => wardrobeReady[wardrobeSlot];
     const look = () => save.looks[wardrobeSlot];
     const field = (label, key, list) => ({
       label, value: () => list(look()[key]),
-      left: () => { look()[key] = (look()[key] + count(key) - 1) % count(key); writeSave(); },
-      right: () => { look()[key] = (look()[key] + 1) % count(key); writeSave(); }
+      left: () => { if (!locked()) { look()[key] = (look()[key] + count(key) - 1) % count(key); writeSave(); } },
+      right: () => { if (!locked()) { look()[key] = (look()[key] + 1) % count(key); writeSave(); } },
+      disabled: locked
     });
     const count = (key) => ({ perso: R.PERSOS.length, tunique: R.COULEURS.length, cape: R.CAPES.length, tete: R.TETES.length, acc: R.ACCS.length }[key]);
     menu = new Menu([
-      { label: 'Pour quel joueur', value: () => 'J' + (wardrobeSlot + 1), left: () => { wardrobeSlot = (wardrobeSlot + 3) % 4; }, right: () => { wardrobeSlot = (wardrobeSlot + 1) % 4; } },
+      { label: 'Pour quel joueur', value: () => 'J' + (wardrobeSlot + 1) + (wardrobeReady[wardrobeSlot] ? ' (prêt)' : ''), left: () => { wardrobeSlot = (wardrobeSlot + 3) % 4; }, right: () => { wardrobeSlot = (wardrobeSlot + 1) % 4; } },
       field('Personnage', 'perso', (v) => R.PERSOS[v].name),
       field('Tunique', 'tunique', (v) => R.COULEURS[v].name),
       field('Cape', 'cape', (v) => R.CAPES[v].name),
       field('Couvre-chef', 'tete', (v) => R.TETES[v]),
       field('Accessoire', 'acc', (v) => R.ACCS[v]),
+      {
+        label: () => (wardrobeReady[wardrobeSlot] ? 'Annuler mon choix' : 'Valider mon choix'),
+        value: () => (wardrobeReady[wardrobeSlot] ? 'prêt' : isHumanSlot(wardrobeSlot) ? 'à valider' : 'IA'),
+        press: () => setReady(wardrobeSlot, !wardrobeReady[wardrobeSlot])
+      },
       { label: 'Retour', press: () => go('titre') }
     ]);
   }
@@ -310,11 +348,12 @@
   const HUB_COUNTDOWN = 180;     // 3 s at 60 fps between the first touch of a portal and the start
   function updateHub() {
     hub.frame++;
+    C.setOptions(save.setup);
     hub.avatars.forEach((a) => {
       const h = deviceHeld(a.slot.device, true, save.setup);
       const jp = (h.a || h.u) && !a.prevJump;
       a.prevJump = h.a || h.u;
-      C.stepPlayer(hub.world, a.p, { l: h.l, r: h.r, jp, jh: h.a || h.u });
+      C.stepPlayer(hub.world, a.p, { l: h.l, r: h.r, jp, jh: h.a || h.u, run: !!(h.c || h.b) });
       if (a.p.jumped) play('jump');
       if (a.p.x < 0) a.p.x = 0;
       // Which portal is this player standing on (null if none)? A standing player is a vote for that level.
@@ -351,7 +390,7 @@
     const s = save.setup;
     const slots = setupSlots().map((sl, i) => ({ human: sl.human, look: sl.look, team: i }));
     partie = new C.Partie({
-      level: levelIndex, slots, target: s.target, pFirst: s.pFirst, pOther: s.pOther, pHit: s.pHit, perTurn: s.perTurn, ai: aiLevel, teams: teamsOn()
+      level: levelIndex, slots, target: s.target, pFirst: s.pFirst, pOther: s.pOther, pHit: s.pHit, perTurn: s.perTurn, ai: aiLevel, teams: teamsOn(), wallInf: !!s.wallInf, collide: !!s.collide
     });
     partie.budgetMs = 5;
     partie.levelIndex = levelIndex;
@@ -363,6 +402,8 @@
   function updateMatch() {
     const held = setupSlots().map((s) => (s.human ? deviceHeld(s.device, partie.phase === 'course', save.setup) : BLANK));
     partie.cfg.ai = aiLevel;
+    partie.cfg.wallInf = !!save.setup.wallInf;      // the Pause menu can change both rules during the match
+    partie.cfg.collide = !!save.setup.collide;
     partie.tick(held);
     partie.drainEvents().forEach((e) => {
       if (e.type === 'move') play('move');
@@ -420,13 +461,13 @@
   function guideAt(demo, x, y, w, h) { return () => { guideDemo = demo; return canvasRect(x, y, w, h); }; }
   function guideSteps(where) {
     if (where === 'hub') return [
-      { title: 'L’arbre des honneurs', text: 'Marchez et sautez de branche en branche. Chaque portail mène à un niveau.', at: guideAt('hub', 0, 120, W, 400) },
+      { title: 'L’arbre des honneurs', text: 'Marchez, sautez, et maintenez Maj (B à la manette, COURIR au toucher) pour courir de branche en branche. Chaque portail mène à un niveau.', at: guideAt('hub', 0, 120, W, 400) },
       { title: 'Entrer dans un niveau', text: 'Posez-vous sur un portail : le niveau démarre après 3 secondes. À deux, visez le même portail, sinon le hasard choisit. Le sixième s’ouvre quand les cinq autres sont faits.', at: guideAt('portail', 260, 260, 440, 110) }
     ];
     if (where === 'partie') return [
       { title: 'Choisir un objet', text: 'Chaque manche, vous prenez une carte : un pont, un ressort, une arbalète… Les cartes prises disparaissent.', at: guideAt('cartes', 120, 120, 720, 340) },
       { title: 'Poser', text: 'Placez-le sur le niveau : flèches pour le déplacer, A pour le poser, B pour le tourner.', at: guideAt('pose', 0, 0, W, H) },
-      { title: 'Courir au drapeau', text: 'Tous courent ensemble. Un mort est hors de la manche : les pièges des autres comptent.', at: guideAt('course', 0, 0, W, H) },
+      { title: 'Courir au drapeau', text: 'Tous courent ensemble : on marche, et on maintient Maj (B à la manette) pour courir. Un mort est hors de la manche : les pièges des autres comptent.', at: guideAt('course', 0, 0, W, H) },
       { title: 'Les points', text: 'Le drapeau rapporte des points, plus encore au premier arrivé. Toucher un adversaire avec votre piège aussi.', at: guideAt('points', 60, 6, 520, 200) }
     ];
     return [
@@ -554,8 +595,8 @@
     R.drawBackdrop(ctx, C.LEVELS[0], t);
     ctx.fillStyle = 'rgba(14,12,30,.6)'; ctx.fillRect(0, 0, W, H);
     R.text(ctx, 'Partie', W / 2, 46, { size: 34, align: 'center', color: '#f6c453', font: R.SERIF });
-    menu.draw(150, 56, 660, 31, { size: 15 });
-    R.text(ctx, 'Flèches pour changer, A pour valider. Les IA suivent la difficulté du menu Pause.', W / 2, 530, { size: 12, align: 'center', color: '#e8e0c8', weight: '500' });
+    menu.draw(150, 58, 660, 27, { size: 14 });
+    R.text(ctx, 'Flèches pour changer, A pour valider. Les IA suivent la difficulté du menu Pause.', W / 2, 533, { size: 12, align: 'center', color: '#e8e0c8', weight: '500' });
   }
 
   function drawWardrobe() {
@@ -567,14 +608,28 @@
     const p = { x: 745 - 9 * 5, y: 425 - 28 * 5, w: 18, h: 28, vx: Math.sin(t / 30) * 1.2, vy: 0, ground: true, face: 1, anim: t / 5 };
     R.drawPlayer(ctx, p, save.looks[wardrobeSlot], R.SLOT_COLORS[wardrobeSlot], t, { scale: 5 });
     R.text(ctx, 'Joueur ' + (wardrobeSlot + 1), 610, 116, { size: 18, color: R.SLOT_COLORS[wardrobeSlot] });
-    R.text(ctx, 'Les IA ont leur propre garde-robe.', 745, 480, { size: 12, align: 'center', color: '#e8e0c8', weight: '500' });
+    // one chip per player: click to validate or take the choice back
+    wardrobeChips = [];
+    for (let i = 0; i < 4; i++) {
+      const rc = { x: 590 + i * 79, y: 462, w: 73, h: 34 };
+      wardrobeChips.push(rc);
+      const human = isHumanSlot(i), rd = wardrobeReady[i];
+      R.panel(ctx, rc.x, rc.y, rc.w, rc.h, { r: 8, fill: rd ? 'rgba(60,110,60,.92)' : 'rgba(20,18,38,.82)', stroke: i === wardrobeSlot ? '#f6c453' : R.SLOT_COLORS[i], line: i === wardrobeSlot ? 3 : 2 });
+      R.text(ctx, 'J' + (i + 1) + (human ? (rd ? ' prêt' : ' ...') : ' IA'), rc.x + rc.w / 2, rc.y + 22, { size: 13, align: 'center', color: human ? '#fff7dc' : '#8d8aa6', shadow: false });
+    }
+    if (allReady()) {
+      R.panel(ctx, 600, 130, 290, 50, { r: 10, fill: 'rgba(60,110,60,.92)' });
+      R.text(ctx, 'Tout le monde est prêt : en route', 745, 151, { size: 15, align: 'center', color: '#fff7dc', shadow: false });
+      R.text(ctx, 'B ou un clic sur son nom pour reprendre', 745, 170, { size: 12, align: 'center', color: '#e8e0c8', shadow: false });
+    } else R.text(ctx, 'Chacun valide, ou annule (B) tant que tous ne sont pas prêts.', 745, 520, { size: 11, align: 'center', color: '#e8e0c8', weight: '500' });
+    R.text(ctx, 'Les IA ont leur propre garde-robe.', 745, 536, { size: 11, align: 'center', color: '#cfc8b0', weight: '500' });
   }
 
   function drawHub() {
     R.drawLevel(ctx, C.HUB, hub.world, t, { done: save.done, unlocked: unlocked() });
     hub.avatars.forEach((a) => R.drawPlayer(ctx, a.p, a.slot.look, R.SLOT_COLORS[a.slot.i], t, { label: 'J' + (a.slot.i + 1) }));
-    R.panel(ctx, 56, 8, 250, 34, { r: 8 });
-    R.text(ctx, 'Niveaux faits : ' + doneCount() + ' sur 5' + (save.done[5] ? ' + le Cursus' : ''), 70, 31, { size: 15, color: '#fff7dc' });
+    R.panel(ctx, LEFT_SAFE, 8, 250, 34, { r: 8 });
+    R.text(ctx, 'Niveaux faits : ' + doneCount() + ' sur 5' + (save.done[5] ? ' + le Cursus' : ''), LEFT_SAFE + 14, 31, { size: 15, color: '#fff7dc' });
     R.text(ctx, hub.avatars.length > 1 ? 'Posez-vous sur un portail : à deux, le même, ou le hasard tranche' : 'Posez-vous sur un portail pour y entrer', W - 14, 528, { size: 13, align: 'right', color: '#fff7dc' });
     if (hub.countdown !== null && hub.countdown !== undefined && !hub.enter) {
       const left = Math.max(1, Math.ceil((HUB_COUNTDOWN - hub.countdown) / 60));
@@ -597,7 +652,7 @@
 
   function drawScoreboard() {
     const teams = partie.teamScore;
-    const x0 = partie.level.id === 'cursus' ? 236 : 52;     // the top flag of the Cursus sits at the left
+    const x0 = partie.level.id === 'cursus' ? 236 : LEFT_SAFE;     // the top flag of the Cursus sits at the left
     let x = x0 + 4;
     R.panel(ctx, x0, 6, 40 + teams.length * 118, 40, { r: 8, fill: 'rgba(20,18,38,.82)' });
     teams.forEach((score, tm) => {
@@ -669,6 +724,12 @@
     return (place ? 'Déplacer, A poser, B tourner : ' : 'Choisir, A prendre : ') + parts.join('  |  ');
   }
 
+  function runHint() {
+    const devs = humanSlots().map((s) => s.device);
+    const kb = devs.some((d) => d.startsWith('clavier')), pad = devs.some((d) => d.startsWith('manette'));
+    return 'On marche ; maintenir ' + [kb ? 'Maj' : '', pad ? 'B ou une gâchette' : ''].filter(Boolean).join(' / ') + ' pour courir. Sauter contre un mur : rebond' + (save.setup.wallInf ? ' à l’infini.' : '.');
+  }
+
   function drawPlace() {
     partie.slots.forEach((s) => {
       if (!s.cur) return;
@@ -707,6 +768,7 @@
       let label = left + ' s';
       if (partie.firstAt >= 0) label = Math.max(0, Math.ceil((8 * 60 - (partie.raceFrame - partie.firstAt)) / 60)) + ' s';
       R.text(ctx, label, W / 2, 65, { size: 15, align: 'center', color: partie.firstAt >= 0 ? '#ffb4a8' : '#fff7dc' });
+      if (partie.phase === 'course' && partie.raceFrame < 60 * 8) R.text(ctx, runHint(), W / 2, 528, { size: 13, align: 'center', color: '#e8e0c8', weight: '500' });
     }
   }
 
@@ -778,12 +840,26 @@
     t++;
     if (fade > 0) fade--;
     if (toast && --toast.left <= 0) toast = null;
-    if (window.Salle.isOpen()) return;
+    if (window.Salle.isOpen() || introOn()) { menuEdges(true); return; }
     if (screen === 'partie' && partie) { updateMatch(); return; }
     if (screen === 'hub') { updateHub(); return; }
     if (menu) {
       const e = menuEdges();
-      if (e.b && screen !== 'resultat' && screen !== 'titre') { go(screen === 'config' || screen === 'vestiaire' ? 'titre' : 'titre'); return; }
+      if (screen === 'vestiaire') {
+        // B takes a validation back: the player's own device first, then the current or latest one; with none, it leaves
+        let took = false;
+        humanSlots().forEach((hs) => {
+          const b = deviceHeld(hs.device, false, save.setup).b;
+          const edge = b && !wardrobeBPrev[hs.i];
+          wardrobeBPrev[hs.i] = b;
+          if (edge && wardrobeReady[hs.i]) { setReady(hs.i, false, true); wardrobeSlot = hs.i; say('J' + (hs.i + 1) + ' reprend son choix.', 100); took = true; }
+        });
+        if (!took && e.b) {
+          const last = wardrobeReady[wardrobeSlot] ? wardrobeSlot : wardrobeOrder[wardrobeOrder.length - 1];
+          if (last !== undefined) { setReady(last, false, true); wardrobeSlot = last; say('J' + (last + 1) + ' reprend son choix.', 100); } else { go('titre'); return; }
+        }
+        if (allReady()) { if (++wardrobeGo > 90) { go('hub'); return; } } else wardrobeGo = 0;
+      } else if (e.b && screen !== 'resultat' && screen !== 'titre') { go('titre'); return; }
       menu.update(e);
     }
   }
@@ -810,9 +886,14 @@
   window.addEventListener('resize', fit);
   canvas.addEventListener('pointerdown', (e) => {
     audio();
-    if (!menu || window.Salle.isOpen()) return;
+    if (!menu || window.Salle.isOpen() || introOn()) return;
     const r = canvas.getBoundingClientRect();
-    menu.click((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H);
+    const px = (e.clientX - r.left) / r.width * W, py = (e.clientY - r.top) / r.height * H;
+    if (screen === 'vestiaire') {
+      const i = wardrobeChips.findIndex((c) => px >= c.x && px <= c.x + c.w && py >= c.y && py <= c.y + c.h);
+      if (i >= 0) { wardrobeSlot = i; setReady(i, !wardrobeReady[i]); return; }
+    }
+    menu.click(px, py);
   });
 
   // ----- Pause menu (common to the games of the hall) -----
@@ -822,12 +903,21 @@
     onVolume: ({ sfx }) => { sfxVolume = sfx; if (master) master.gain.value = sfx; },
     difficulty: true,
     onDifficulty: (level) => { aiLevel = level; },
+    toggles: [
+      { label: 'Collision entre personnages', get: () => !!save.setup.collide, set: (v) => { save.setup.collide = !!v; writeSave(); } },
+      { label: 'Rebonds au mur à l’infini', get: () => !!save.setup.wallInf, set: (v) => { save.setup.wallInf = !!v; writeSave(); } }
+    ],
+    canOpenByPad: () => !introOn(),
+    canOpenByKey: () => !introOn(),
     controls: [
       ['Se déplacer, choisir', 'ZQSD ou flèches', 'Stick ou croix'],
       ['Sauter, prendre, poser', 'Espace, F ou Entrée', 'A'],
+      ['Courir (maintenu) ; sinon on marche', 'Maj, E (J2 : Maj droite, Ctrl droit)', 'B ou gâchette'],
+      ['Rebondir sur un mur', 'Sauter contre le mur', 'A contre le mur'],
       ['Tourner l’objet', 'G, R ou Maj', 'B'],
-      ['Deux joueurs au clavier', 'J1 ZQSD + Espace, G ; J2 flèches + Entrée, Maj droite', ''],
-      ['Sur téléphone ou tablette', 'Croix glissante à gauche, boutons SAUT et TOURNER à droite', ''],
+      ['Deux joueurs au clavier', 'J1 ZQSD + Espace, G, E ; J2 flèches + Entrée, Maj droite', ''],
+      ['Deux manettes', 'Les menus se pilotent avec n’importe laquelle ; en partie, manette 1 = J1, manette 2 = J2', ''],
+      ['Sur téléphone ou tablette', 'Croix glissante à gauche, boutons SAUT, TOURNER et COURIR à droite', ''],
       ['Pause', 'Échap', 'Start']
     ],
     onPause: () => { paused = true; },
@@ -848,11 +938,11 @@
     button: { top: '8px', left: '8px' }
   });
 
-  // Touch screens: sliding cross and two buttons, turned into the same keys as joueur 1 au clavier
+  // Touch screens: sliding cross and three buttons, turned into the same keys as joueur 1 au clavier
   if (window.Tactile) {
     window.Tactile.init({
       keys: { l: 'KeyA', r: 'KeyD', u: 'KeyW', d: 'KeyS' },
-      buttons: [{ id: 'a', label: 'SAUT', code: 'Space' }, { id: 'b', label: 'TOURNER', code: 'KeyG' }]
+      buttons: [{ id: 'a', label: 'SAUT', code: 'Space' }, { id: 'b', label: 'TOURNER', code: 'KeyG' }, { id: 'c', label: 'COURIR', code: 'KeyE' }]
     });
   }
 
@@ -870,6 +960,10 @@
     setSetup: (patch) => { Object.assign(save.setup, patch); writeSave(); },
     fastForward: (n) => { for (let i = 0; i < n; i++) update(); },
     freeze: (b) => { paused = !!b; },
-    hub: () => hub
+    hub: () => hub,
+    get ready() { return wardrobeReady.slice(); },
+    get menuIndex() { return menu ? menu.index : -1; },
+    leftSafe: LEFT_SAFE,
+    setSlot: (i) => { wardrobeSlot = i; }
   };
 })();

@@ -4,6 +4,7 @@
  *   node outils/simuler.js            levels, hub, then one AI match per level and difficulty
  *   node outils/simuler.js --quick    levels and hub only
  *   node outils/simuler.js --level 3 --ai difficile --matches 3
+ *   node outils/simuler.js --collide --wall-inf    same, with collisions between characters / infinite wall bounces
  */
 const path = require('path');
 const root = path.join(__dirname, '..', 'js');
@@ -59,11 +60,13 @@ console.log('== Parties simulées (4 IA) ==');
 const levels = arg('level') ? [Number(arg('level')) - 1] : [0, 1, 2, 3, 4, 5];
 const ais = arg('ai') ? [arg('ai')] : ['facile', 'normal', 'difficile'];
 const matches = Number(arg('matches', 1));
+const rules = { collide: args.includes('--collide'), wallInf: args.includes('--wall-inf') };
+if (rules.collide || rules.wallInf) console.log('Règles : collision ' + (rules.collide ? 'oui' : 'non') + ', rebonds ' + (rules.wallInf ? 'à l’infini' : 'une fois'));
 levels.forEach((li) => ais.forEach((ai) => {
   for (let m = 0; m < matches; m++) {
     const t0 = Date.now();
     const rng = seeded(1000 + li * 31 + m);
-    const partie = new Partie({ level: li, ai, target: 10, slots: [0, 1, 2, 3].map(() => ({ human: false })) }, rng);
+    const partie = new Partie({ level: li, ai, target: 10, collide: rules.collide, wallInf: rules.wallInf, slots: [0, 1, 2, 3].map(() => ({ human: false })) }, rng);
     let frames = 0, flags = 0, kills = 0, deaths = {}, rounds = 0;
     while (partie.phase !== 'fin' && partie.round <= 40) {
       partie.tick(null); frames++;

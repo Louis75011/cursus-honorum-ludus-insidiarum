@@ -9,9 +9,14 @@
 
   // ----- Player physics -----
   const PW = 18, PH = 28;
-  const RUN = 3.0, ACC_G = 0.5, ACC_A = 0.32, FRIC_G = 0.55, FRIC_A = 0.06;
+  const WALK = 2.1, RUN = 3.0, ACC_G = 0.5, ACC_A = 0.32, FRIC_G = 0.55, FRIC_A = 0.06;
   const GRAV = 0.55, JUMP = 10.6, MAXFALL = 11, WALLSLIDE = 2.0, WJ_Y = 9.8, WJ_X = 4.4;
   const SPRING = 13.2;
+
+  // Rules the players can change (menu): infinite wall bounces (the screen edges then count as walls too) and
+  // collisions between characters. Defaults keep the physics the levels were built and checked with.
+  const OPT = { wallInf: false, collide: false };
+  function setOptions(o) { if (o) { OPT.wallInf = !!o.wallInf; OPT.collide = !!o.collide; } }
 
   // ----- Items -----
   // cells: offsets of the occupied cells. rots: number of distinct rotations.
@@ -168,8 +173,16 @@
     return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
   }
 
-  function stepPlayer(w, p, inp) {
-    const target = ((inp.r ? 1 : 0) - (inp.l ? 1 : 0)) * RUN;
+  // inp = { l, r, jp, jh, run }: walking is slower, holding run gives the full speed.
+  // blockers: the other characters (only used when collisions are on); one that already overlaps is ignored
+  // until it is left, so characters sharing a start cell can part.
+  function stepPlayer(w, p, inp, blockers) {
+    let bl = null;
+    if (OPT.collide && blockers && blockers.length) {
+      bl = blockers.filter((b) => b !== p && !overlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h));
+      if (!bl.length) bl = null;
+    }
+    const target = ((inp.r ? 1 : 0) - (inp.l ? 1 : 0)) * (inp.run ? RUN : WALK);
     const accel = p.ground ? ACC_G : ACC_A;
     if (target !== 0) {
       p.face = target > 0 ? 1 : -1;
@@ -184,7 +197,7 @@
     p.jumped = false;
     if (p.buf > 0) {
       if (p.coy > 0) { p.vy = -JUMP; p.buf = 0; p.coy = 0; p.jumped = true; }
-      else if (p.wall !== 0 && !p.ground && p.wall !== p.lastWall) { p.lastWall = p.wall; p.vy = -WJ_Y; p.vx = -p.wall * WJ_X; p.face = -p.wall; p.buf = 0; p.jumped = true; }
+      else if (p.wall !== 0 && !p.ground && (OPT.wallInf || p.wall !== p.lastWall)) { p.lastWall = p.wall; p.vy = -WJ_Y; p.vx = -p.wall * WJ_X; p.face = -p.wall; p.buf = 0; p.jumped = true; }
     }
     if (!inp.jh && p.vy < -3.2) p.vy = -3.2;
     p.vy = Math.min(MAXFALL, p.vy + GRAV);
@@ -205,6 +218,14 @@
       else p.x = Math.floor(p.x / T) * T + T + 0.001;
       p.vx = 0;
     }
+    if (bl) {
+      for (let i = 0; i < bl.length; i++) {
+        const b = bl[i];
+        if (!overlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h)) continue;
+        if (dx > 0) p.x = b.x - p.w - 0.001; else if (dx < 0) p.x = b.x + b.w + 0.001;
+        p.vx = 0;
+      }
+    }
     const falling = p.vy > 0;
     p.y += p.vy;
     let landed = false;
@@ -213,13 +234,24 @@
       else p.y = Math.floor(p.y / T) * T + T + 0.001;
       p.vy = 0;
     }
-    p.ground = hitSolid(w, p.x, p.y + 1, p.w, p.h);
+    let onBody = false;
+    if (bl) {
+      for (let i = 0; i < bl.length; i++) {
+        const b = bl[i];
+        if (!overlap(p.x, p.y, p.w, p.h, b.x, b.y, b.w, b.h)) continue;
+        if (p.vy > 0) { p.y = b.y - p.h - 0.001; landed = true; } else if (p.vy < 0) p.y = b.y + b.h + 0.001;
+        p.vy = 0;
+      }
+      for (let i = 0; i < bl.length && !onBody; i++) onBody = overlap(p.x, p.y + 1, p.w, p.h, bl[i].x, bl[i].y, bl[i].w, bl[i].h);
+    }
+    p.ground = hitSolid(w, p.x, p.y + 1, p.w, p.h) || onBody;
     if (p.ground) p.lastWall = 0;
     p.wall = 0;
     if (!p.ground) {
-      // The edges of the screen stop you but cannot be climbed
-      if (hitSolid(w, p.x - 1, p.y, p.w, p.h, true)) p.wall = -1;
-      else if (hitSolid(w, p.x + 1, p.y, p.w, p.h, true)) p.wall = 1;
+      // The edges of the screen stop you; they only give wall bounces when infinite bounces are on
+      const edge = OPT.wallInf && p.y >= 80;    // a bounce rises about 90 px: this keeps the climber inside the picture
+      if (hitSolid(w, p.x - 1, p.y, p.w, p.h, !edge)) p.wall = -1;
+      else if (hitSolid(w, p.x + 1, p.y, p.w, p.h, !edge)) p.wall = 1;
     }
     p.belt = 0;
     if (p.ground) {
@@ -291,7 +323,7 @@
   }
 
   root.Cursus = Object.assign(root.Cursus || {}, {
-    T, COLS, ROWS, W, H, PW, PH, RUN, JUMP, GRAV, ITEMS, ITEM_IDS, DIRS,
+    T, COLS, ROWS, W, H, PW, PH, WALK, RUN, JUMP, options: OPT, setOptions, GRAV, ITEMS, ITEM_IDS, DIRS,
     rotatedCells, placementCells, bbox, rotDir, inGrid, buildWorld, solidCell, projectilesAt, hitSolid,
     newPlayer, stepPlayer, checkPlayer, canPlace, spawnPoints, overlap
   });

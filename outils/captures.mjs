@@ -32,7 +32,7 @@ await page.addInitScript(() => {
   localStorage.setItem('salle_guide_cursus-honorum', JSON.stringify({ main: 1, hub: 1, match: 1 }));
   localStorage.setItem('cursus_honorum_save', JSON.stringify({ done: [true, true, false, false, false, false], wonSix: false }));
 });
-await page.goto(base);
+await page.goto(base + '?nointro');
 await page.waitForFunction(() => window.__cursus);
 const snap = async (n) => { await page.waitForTimeout(350); await page.screenshot({ path: path.join(outDir, n + '.png') }); console.log('capture', n); };
 

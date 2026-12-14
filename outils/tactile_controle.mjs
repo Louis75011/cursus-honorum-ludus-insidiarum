@@ -43,7 +43,7 @@ async function open(viewport) {
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   await page.addInitScript((k) => { try { localStorage.setItem(k, JSON.stringify({ main: 1, match: 1, hub: 1, titre: 1, partie: 1 })); } catch (e) { /* none */ } }, guideKey);
-  await page.goto(base);
+  await page.goto(base + '?nointro');
   await page.waitForFunction((h) => window[h], hook);
   const cdp = await ctx.newCDPSession(page);
   return { ctx, page, cdp };
@@ -93,7 +93,7 @@ for (const v of views) {
     check(cv.w >= v.viewport.width * 0.95, 'en vertical, le jeu prend toute la largeur');
   }
   const btns = await page.evaluate(() => Array.from(document.querySelectorAll('#tact .t-b')).map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent, w: r.width, h: r.height, in: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight }; }));
-  check(btns.length === (kind === 'turris' ? 3 : 2) && btns.every((b) => b.in && b.w >= 52 && b.h >= 52), 'boutons ' + btns.map((b) => b.t + ' ' + Math.round(b.w)).join(', ') + ' : dans l’écran, assez grands pour un pouce');
+  check(btns.length === 3 && btns.every((b) => b.in && b.w >= 52 && b.h >= 52), 'boutons ' + btns.map((b) => b.t + ' ' + Math.round(b.w)).join(', ') + ' : dans l’écran, assez grands pour un pouce');
   await page.screenshot({ path: path.join(outDir, kind + '-' + v.name + '.png') });
 
   // Slide the thumb to the right of the cross: the hero must move right
@@ -126,6 +126,28 @@ for (const v of views) {
   for (let i = 0; i < 8; i++) { await page.waitForTimeout(60); ymin = Math.min(ymin, (await px(page)).y); }
   await touch(cdp, 'touchEnd');
   check(ymin < y0 - 4, 'le bouton SAUT fait sauter (' + Math.round(y0) + ' vers ' + Math.round(ymin) + ')');
+
+  if (kind === 'cursus') {
+    // COURIR: held with the cross, it sends E and the hero goes faster than on the cross alone
+    await page.evaluate(() => { window.__k = []; window.addEventListener('keydown', (e) => window.__k.push('d:' + e.code)); window.addEventListener('keyup', (e) => window.__k.push('u:' + e.code)); });
+    const run = await page.evaluate(() => { const b = Array.from(document.querySelectorAll('#tact .t-b')).find((x) => x.textContent === 'COURIR'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    check(!!run, 'le bouton COURIR existe, avec SAUT et TOURNER');
+    const speed = () => page.evaluate(() => window.__cursus.hub().avatars[0].p.vx);
+    await page.evaluate(() => window.__cursus.go('hub'));
+    await page.waitForTimeout(500);
+    await touch(cdp, 'touchStart', pc.x + pad.w * 0.35, pc.y, 1);
+    await page.waitForTimeout(350);
+    const slow = await speed();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: pc.x + pad.w * 0.35, y: pc.y, id: 1 }, { x: run.x, y: run.y, id: 2 }] });
+    await page.waitForTimeout(300);
+    const fast = await speed();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForTimeout(150);
+    const log = await page.evaluate(() => window.__k.join(' '));
+    check(Math.abs(slow - 2.1) < 0.1 && Math.abs(fast - 3.0) < 0.1, 'deux pouces : la croix seule marche (' + slow.toFixed(2) + '), avec COURIR on court (' + fast.toFixed(2) + ')');
+    check(/d:KeyE/.test(log) && /u:KeyE/.test(log), 'COURIR envoie la touche E puis la relâche');
+    check(await page.evaluate(() => !document.querySelector('#tact .t-pad .on') && !document.querySelector('#tact .t-b.on')), 'tout est relâché après les deux pouces');
+  }
 
   if (kind === 'turris') {
     // Shoot: hold TIR then release must send keys E down and up
@@ -181,7 +203,7 @@ for (const v of views) {
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   await page.addInitScript((k) => { try { localStorage.setItem(k, JSON.stringify({ main: 1, match: 1, hub: 1, titre: 1, partie: 1 })); } catch (e) { /* none */ } }, guideKey);
-  await page.goto(base);
+  await page.goto(base + '?nointro');
   await page.waitForFunction((h) => window[h], hook);
   await startGame(page);
   console.log('\n== ordinateur');

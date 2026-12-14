@@ -9,6 +9,7 @@
  *   onVolume: ({ music, sfx }) => {},      values 0..1, called at init and on change
  *   difficulty: true,                      show Facile / Normal / Difficile
  *   onDifficulty: (level) => {},           'facile' | 'normal' | 'difficile'
+ *   toggles: [{ label, get: () => bool, set: (bool) => {} }]   yes/no lines in the menu (e.g. collision)
  *   controls: [['Action', 'Clavier', 'Manette'], ...],
  *   onPause: () => {}, onResume: () => {},
  *   onTitle: () => {},                     optional "Retour au titre" (asks first)
@@ -202,7 +203,8 @@
       '.sj-bubble .sj-row{display:flex;gap:8px;align-items:center}',
       '.sj-bubble .sj-count{margin-right:auto;font-size:13px;color:#a9a7c4}',
       '.sj-bubble .sj-item{width:auto;margin:0;padding:8px 14px}',
-      '.sj-fab{position:fixed;z-index:2147482000;width:38px;height:38px;border-radius:9px;border:1px solid #d9a441;background:rgba(21,22,43,.85);color:#f6c453;font-size:17px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}'
+      '.sj-fab{position:fixed;z-index:2147482000;width:38px;height:38px;border-radius:9px;border:1px solid #d9a441;background:rgba(21,22,43,.85);color:#f6c453;font-size:17px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}',
+      '.sj-fab .sj-hint{display:none;font:700 10px sans-serif;margin-left:4px}.sj-fab.pad{width:auto;padding:0 8px}.sj-fab.pad .sj-hint{display:inline}'
     ].join('');
     document.head.appendChild(style);
     root = element('div', 'sj-veil');
@@ -348,6 +350,13 @@
             if (options.onDifficulty) options.onDifficulty(settings.difficulty);
           }
         }, () => '◀ ' + LEVEL_NAMES[settings.difficulty] + ' ▶');
+      }
+      (options.toggles || []).forEach((t) => {
+        add_item(t.label, { press: () => { t.set(!t.get()); } }, () => (t.get() ? 'oui' : 'non'));
+      });
+      if (window.SalleIntro) {
+        add_item('Écrans d’ouverture', { press: () => window.SalleIntro.set(!window.SalleIntro.enabled()) },
+          () => (window.SalleIntro.enabled() ? 'oui' : 'non'));
       }
       if (document.documentElement.requestFullscreen) {
         add_item('Plein écran', {
@@ -702,14 +711,21 @@
     if (options.button !== false) {
       const fab = element('button', 'sj-fab');
       // Inline icon: the pause glyph is missing from some system fonts.
-      fab.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>';
+      fab.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg><span class="sj-hint">Start</span>';
       fab.type = 'button';
-      fab.title = 'Pause et réglages (Échap)';
+      fab.title = 'Pause et réglages (Échap, ou Start à la manette)';
       fab.setAttribute('aria-label', 'Pause et réglages');
       Object.assign(fab.style, options.button || { top: '8px', left: '8px' });
       ['pointerdown', 'mousedown', 'touchstart'].forEach((type) => fab.addEventListener(type, (e) => e.stopPropagation()));
       fab.addEventListener('click', (event) => { event.stopPropagation(); open(); });
       document.body.appendChild(fab);
+      const mark_pad = () => {
+        const has = (navigator.getGamepads ? Array.from(navigator.getGamepads()) : []).some((p) => p && p.connected);
+        fab.classList.toggle('pad', has);
+      };
+      window.addEventListener('gamepadconnected', mark_pad);
+      window.addEventListener('gamepaddisconnected', mark_pad);
+      mark_pad();
     }
     apply_volume();
     if (options.difficulty && options.onDifficulty) options.onDifficulty(settings.difficulty);

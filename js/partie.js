@@ -2,15 +2,15 @@
  * One match: cards -> placing -> race -> score, round after round, until a team reaches the target.
  * Pure logic, driven by tick(held) once per frame (60 per second). Also used headless to test the AI.
  *
- * cfg = { level: 0..5, slots: [{ human, team, look }], target, pFirst, pOther, pHit, perTurn, ai, teams }
- * held[i] = { l, r, u, d, a, b } for human slots.
+ * cfg = { level: 0..5, slots: [{ human, team, look }], target, pFirst, pOther, pHit, perTurn, ai, teams, wallInf, collide }
+ * held[i] = { l, r, u, d, a, b, c } for human slots (c: run; b also runs during the race).
  */
 (function (root) {
   'use strict';
   const C = root.Cursus;
   const { T, COLS, ROWS, ITEMS, ITEM_IDS } = C;
 
-  const DEFAULTS = { level: 0, target: 10, pFirst: 3, pOther: 1, pHit: 2, perTurn: 1, ai: 'normal', teams: false };
+  const DEFAULTS = { level: 0, target: 10, pFirst: 3, pOther: 1, pHit: 2, perTurn: 1, ai: 'normal', teams: false, wallInf: false, collide: false };
   const POSE_FRAMES = 60 * 25;
   const RACE_FRAMES = 60 * 45;
   const AFTER_FIRST = 60 * 8;
@@ -20,7 +20,7 @@
   const MAX_ROUNDS = 30;
   const MAX_OBJECTS = 16;       // the oldest ruins crumble beyond this, so the course stays readable
 
-  const BLANK = { l: false, r: false, u: false, d: false, a: false, b: false };
+  const BLANK = { l: false, r: false, u: false, d: false, a: false, b: false, c: false };
 
   class Partie {
     constructor(cfg, rng) {
@@ -109,6 +109,7 @@
 
     tick(held) {
       this.frame++;
+      C.setOptions(this.cfg);
       const edges = this.slots.map((s) => this.edges(s, s.human ? (held && held[s.i]) || BLANK : BLANK));
       if (this.phase === 'cartes') this.tickCards(edges);
       else if (this.phase === 'pose') this.tickPlace(edges);
@@ -316,14 +317,16 @@
       for (let k = 0; k < n; k++) {
         const s = this.slots[(k + this.round) % n];   // the order turns, so a tie is not always won by J1
         if (!s.alive || s.done) continue;
+        // Characters still running are solid for each other when collisions are on
+        const others = this.cfg.collide ? this.slots.filter((o) => o !== s && o.alive && !o.done && o.p).map((o) => o.p) : null;
         let inp;
         if (s.human) {
           const h = (held && held[s.i]) || BLANK;
           const jp = (h.a || h.u) && !(s.prevJump);
           s.prevJump = h.a || h.u;
-          inp = { l: h.l, r: h.r, jp, jh: h.a || h.u };
+          inp = { l: h.l, r: h.r, jp, jh: h.a || h.u, run: !!(h.c || h.b) };
         } else inp = s.racer.act(s.p, F);
-        C.stepPlayer(this.world, s.p, inp);
+        C.stepPlayer(this.world, s.p, inp, others);
         if (s.p.jumped) this.emit('jump', { slot: s.i });
         const res = C.checkPlayer(this.world, s.p, F, true);
         if (res.dead) this.kill(s, res);

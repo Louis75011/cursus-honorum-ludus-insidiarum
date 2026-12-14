@@ -20,7 +20,7 @@
   const ACTIONS = [
     { d: 1, j: 0 }, { d: 1, j: 1 }, { d: -1, j: 0 }, { d: -1, j: 1 }, { d: 0, j: 0 }, { d: 0, j: 1 }
   ];
-  const NOTHING = { l: false, r: false, jp: false, jh: false };
+  const NOTHING = { l: false, r: false, jp: false, jh: false, run: false };
 
   function goalDistance(p, goals) {
     let best = Infinity;
@@ -98,7 +98,7 @@
         const p2 = Object.assign({}, n.p);
         let dead = false, flag = null;
         for (let s = 0; s < MACRO; s++) {
-          C.stepPlayer(world, p2, { l: a.d < 0, r: a.d > 0, jp: a.j === 1 && s === 0 && n.j === 0, jh: a.j === 1 });
+          C.stepPlayer(world, p2, { l: a.d < 0, r: a.d > 0, jp: a.j === 1 && s === 0 && n.j === 0, jh: a.j === 1, run: true });
           const res = C.checkPlayer(world, p2, F0 + n.g + s + 1, dyn);
           if (res.dead) { dead = true; break; }
           if (res.flag) { flag = res.flag; break; }
@@ -190,7 +190,7 @@
       }
       const a = this.queue[this.macro];
       const prevJ = this.macro > 0 ? this.queue[this.macro - 1].j : this.jhPrev;
-      const out = { l: a.d < 0, r: a.d > 0, jp: a.j === 1 && this.step === 0 && prevJ === 0, jh: a.j === 1 };
+      const out = { l: a.d < 0, r: a.d > 0, jp: a.j === 1 && this.step === 0 && prevJ === 0, jh: a.j === 1, run: true };   // the computers always run
       this.step++;
       if (this.step >= MACRO) { this.step = 0; this.macro++; this.jhPrev = a.j; }
       return out;
